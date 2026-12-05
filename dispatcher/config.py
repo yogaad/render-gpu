@@ -1,0 +1,61 @@
+"""Konfigurasi render-gpu dispatcher. Semua lewat env (config.env di server)."""
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+HOME = Path.home()
+
+
+def _env(name, default):
+    v = os.environ.get(name)
+    return v if v not in (None, "") else default
+
+
+HOST = _env("RG_HOST", "127.0.0.1")
+PORT = int(_env("RG_PORT", "47210"))
+DATA_DIR = Path(_env("RG_DATA_DIR", str(BASE_DIR / "data")))
+JOBS_DIR = DATA_DIR / "jobs"          # folder job sementara (bahan unduhan/upload)
+RESULTS_DIR = DATA_DIR / "results"    # hasil job yang sudah diunduh dari pod
+DB_PATH = Path(_env("RG_DB", str(DATA_DIR / "queue.db")))
+COST_LOG = Path(_env("RG_COST_LOG", str(HOME / "exort" / "render-log.jsonl")))
+
+# Backend RunPod: "rest" (asli) | "mock" (tes)
+RUNPOD_BACKEND = _env("RG_RUNPOD_BACKEND", "rest")
+# Executor pod: "ssh" (asli) | "mock" (tes)
+EXECUTOR = _env("RG_EXECUTOR", "ssh")
+# Transfer file: "scp" (sekarang) | "http" (tautan token via nginx /render-jobs/, menunggu persetujuan diff)
+TRANSFER_MODE = _env("RG_TRANSFER_MODE", "scp")
+# Base publik untuk tautan token (dipakai pod saat TRANSFER_MODE=http)
+PUBLIC_BASE = _env("RG_PUBLIC_BASE", "https://imeijistudio.org/render-jobs")
+
+POD_IMAGE = _env("RG_POD_IMAGE", "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04")
+POD_BOOTSTRAP = _env("RG_POD_BOOTSTRAP", "0") == "1"  # hanya untuk image tanpa worker bawaan (tes)
+POD_NAME_PREFIX = "render-gpu"
+CONTAINER_DISK_GB = int(_env("RG_CONTAINER_DISK_GB", "20"))
+
+GPU_PRIMARY = _env("RG_GPU_PRIMARY", "NVIDIA RTX A5000")
+GPU_PRIMARY_RATE = float(_env("RG_GPU_PRIMARY_RATE", "0.16"))   # $/jam Community (cek 2026-12-06)
+GPU_ASR_FALLBACK = _env("RG_GPU_ASR_FALLBACK", "NVIDIA RTX 3090")
+GPU_ASR_FALLBACK_RATE = float(_env("RG_GPU_ASR_FALLBACK_RATE", "0.22"))
+
+MAX_JOB_USD = float(_env("RG_MAX_JOB_USD", "0.50"))
+MAX_DAY_USD = float(_env("RG_MAX_DAY_USD", "1.00"))
+
+AIKEYS_BIN = str(HOME / ".local" / "bin" / "aikeys")
+AIKEYS_RUNPOD_NAME = _env("RG_AIKEYS_RUNPOD_NAME", "runio_api_key")
+SSH_KEY = Path(_env("RG_SSH_KEY", str(HOME / ".ssh" / "runpod_ed25519")))
+SSH_PUB = Path(str(SSH_KEY) + ".pub")
+
+TOKEN_TTL_SECONDS = int(_env("RG_TOKEN_TTL_SECONDS", "3600"))  # tautan file: 1 jam
+# Endpoint transkripsi SINKRON (kontrak quas/ytclip): koneksi ditahan sampai job selesai.
+# Worker ytclip timeout 1200 dtk/potongan -> batas tunggu kita 1150 dtk agar tidak memotong.
+TRANSCRIBE_WAIT_TIMEOUT = int(_env("RG_TRANSCRIBE_WAIT_TIMEOUT", "1150"))
+# Dedupe POST transkripsi berulang (worker bisa retry 3x tanpa idempotency key):
+# hash file+parameter yang sama dalam jendela ini menempel ke job/hasil yang sama.
+DEDUPE_TTL_SECONDS = int(_env("RG_DEDUPE_TTL_SECONDS", "3600"))
+# Token API opsional untuk endpoint transkripsi (keputusan: TIDAK wajib — lihat MD).
+ASR_KEY = _env("RG_ASR_KEY", "")
+
+for _d in (DATA_DIR, JOBS_DIR, RESULTS_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+COST_LOG.parent.mkdir(parents=True, exist_ok=True)

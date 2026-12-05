@@ -1,0 +1,129 @@
+"""Klien RunPod REST v2 (jalur yang terbukti di benchmark 2026-12-06) + mock untuk tes.
+
+API key diambil dari aikeys server (nama `runio_api_key`) dan TIDAK pernah ditulis ke log/repo.
+"""
+import subprocess
+import time
+
+import httpx
+
+from . import config
+
+BASE = "https://api.runpod.io/v2"
+GQL = "https://api.runpod.io/graphql"
+
+
+def _api_key():
+    out = subprocess.run(
+        [config.AIKEYS_BIN, "get", config.AIKEYS_RUNPOD_NAME],
+        capture_output=True, text=True, timeout=15,
+    )
+    if out.returncode != 0:
+        raise RuntimeError("gagal mengambil API key RunPod dari aikeys")
+    return out.stdout.strip()
+
+
+class RunPodError(RuntimeError):
+    pass
+
+
+class RestRunPod:
+    def __init__(self):
+        self._key = _api_key()
+
+    def _req(self, method, path, **kw):
+        with httpx.Client(timeout=60) as c:
+            r = c.request(method, BASE + path,
+                          headers={"Authorization": f"Bearer {self._key}"}, **kw)
+        if r.status_code >= 400:
+            raise RunPodError(f"RunPod {method} {path} -> {r.status_code}: {r.text[:200]}")
+        return r.json() if r.content else {}
+
+    def create_pod(self, name, gpu_id):
+        pub = config.SSH_PUB.read_text().strip()
+        body = {
+            "name": name,
+            "image": config.POD_IMAGE,
+            "cloud": "COMMUNITY",
+            "gpu": {"id": gpu_id, "count": 1},
+            "disk": config.CONTAINER_DISK_GB,
+            "ports": ["22/tcp"],
+            "startSsh": True,
+            "env": {"PUBLIC_KEY": pub},
+        }
+        data = self._req("POST", "/pods", json=body)
+        pod = data.get("pod", data)
+        return pod.get("id") or data.get("id")
+
+    def get_pod(self, pod_id):
+        data = self._req("GET", f"/pods/{pod_id}")
+        return data.get("pod", data)
+
+    def list_pods(self):
+        data = self._req("GET", "/pods")
+        return data.get("pods", [])
+
+    def terminate(self, pod_id):
+        try:
+            with httpx.Client(timeout=30) as c:
+                c.request("DELETE", BASE + f"/pods/{pod_id}",
+                          headers={"Authorization": f"Bearer {self._key}"})
+        except Exception:
+            pass  # terminate bersifat best-effort; reaper cron jadi pengaman
+
+    def balance(self):
+        """Saldo via GraphQL `myself` (izin read key ini cukup). None bila gagal."""
+        try:
+            with httpx.Client(timeout=30) as c:
+                r = c.post(GQL, json={"query": "query { myself { clientBalance } }"},
+                           headers={"Authorization": f"Bearer {self._key}",
+                                    "Content-Type": "application/json"})
+            return float(r.json()["data"]["myself"]["clientBalance"])
+        except Exception:
+            return None
+
+
+def ssh_endpoint(pod):
+    """Ekstrak (ip, port) SSH dari objek pod v2, toleran terhadap variasi bentuk respons."""
+    runtime = pod.get("runtime") or {}
+    ports = runtime.get("ports") or pod.get("ports") or []
+    for p in ports:
+        if str(p.get("privatePort")) == "22" or p.get("type") == "tcp" and str(p.get("privatePort")) == "22":
+            ip = p.get("ip") or p.get("publicIp")
+            port = p.get("publicPort") or p.get("public_port")
+            if ip and port:
+                return ip, int(port)
+    return None
+
+
+class MockRunPod:
+    """Pod palsu untuk tes: tanpa jaringan, tanpa biaya."""
+
+    def __init__(self):
+        self.pods = {}
+        self._seq = 0
+
+    def create_pod(self, name, gpu_id):
+        self._seq += 1
+        pid = f"mockpod{self._seq}"
+        self.pods[pid] = {"id": pid, "name": name, "gpu": gpu_id,
+                          "desiredStatus": "RUNNING", "created": time.time()}
+        return pid
+
+    def get_pod(self, pod_id):
+        return self.pods.get(pod_id, {})
+
+    def list_pods(self):
+        return list(self.pods.values())
+
+    def terminate(self, pod_id):
+        self.pods.pop(pod_id, None)
+
+    def balance(self):
+        return 9.99
+
+
+def make_client():
+    if config.RUNPOD_BACKEND == "mock":
+        return MockRunPod()
+    return RestRunPod()

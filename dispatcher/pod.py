@@ -1,0 +1,193 @@
+"""Manajer sesi pod: buat pod -> probe NVENC -> jalankan job via SSH/SCP -> ambil hasil.
+
+Satu pod memproses beberapa job berurutan; antrean kosong -> pod langsung diterminasi
+(keputusan mas 2026-12-06: tanpa masa idle).
+"""
+import json
+import subprocess
+import time
+from pathlib import Path
+
+from . import config, runpod
+
+WORKER_LOCAL = config.BASE_DIR / "pod_image" / "pod_worker.py"
+LD = ("export LD_LIBRARY_PATH=$(python3 -c \"import nvidia.cublas,os;"
+      "print(os.path.join(os.path.dirname(nvidia.cublas.__file__),'lib'))\" 2>/dev/null):"
+      "$(python3 -c \"import nvidia.cudnn,os;"
+      "print(os.path.join(os.path.dirname(nvidia.cudnn.__file__),'lib'))\" 2>/dev/null):$LD_LIBRARY_PATH;")
+
+
+class PodError(RuntimeError):
+    pass
+
+
+def _ssh_args(ip, port):
+    return ["ssh", "-i", str(config.SSH_KEY), "-p", str(port),
+            "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "ConnectTimeout=10", f"root@{ip}"]
+
+
+def _scp_args(port):
+    return ["scp", "-i", str(config.SSH_KEY), "-P", str(port),
+            "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"]
+
+
+class PodSession:
+    def __init__(self, client, pod_id, gpu, rate):
+        self.client = client
+        self.pod_id = pod_id
+        self.gpu = gpu
+        self.rate = rate
+        self.started_at = time.time()
+        self.ip = None
+        self.port = None
+        self.nvenc = None
+
+    @property
+    def elapsed_s(self):
+        return time.time() - self.started_at
+
+    def cost_so_far(self):
+        return self.elapsed_s / 3600.0 * self.rate
+
+    def wait_ssh(self, timeout=240):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            pod = self.client.get_pod(self.pod_id)
+            ep = runpod.ssh_endpoint(pod)
+            if ep:
+                self.ip, self.port = ep
+                r = self.ssh("true", timeout=15, check=False)
+                if r.returncode == 0:
+                    return
+            time.sleep(5)
+        raise PodError("pod tidak siap SSH dalam batas waktu")
+
+    def ssh(self, cmd, timeout=120, check=True):
+        r = subprocess.run(_ssh_args(self.ip, self.port) + [cmd],
+                           capture_output=True, text=True, timeout=timeout)
+        if check and r.returncode != 0:
+            raise PodError(f"ssh gagal ({r.returncode}): {r.stderr[-300:]}")
+        return r
+
+    def scp_to(self, local, remote):
+        r = subprocess.run(_scp_args(self.port) + [str(local), f"root@{self.ip}:{remote}"],
+                           capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            raise PodError(f"scp upload gagal: {r.stderr[-300:]}")
+
+    def scp_from(self, remote, local):
+        r = subprocess.run(_scp_args(self.port) + ["-r", f"root@{self.ip}:{remote}", str(local)],
+                           capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            raise PodError(f"scp download gagal: {r.stderr[-300:]}")
+
+    def bootstrap(self):
+        """Hanya untuk image tanpa worker bawaan (mode tes dgn image pytorch benchmark)."""
+        self.ssh("apt-get update -qq && apt-get install -y -qq ffmpeg >/dev/null 2>&1; "
+                 "pip install -q faster-whisper nvidia-cublas-cu12 nvidia-cudnn-cu12", timeout=600)
+
+    def probe_nvenc(self):
+        """NVENC tidak dijamin di Community Cloud (host 3090 benchmark gagal) -> tes encode nyata."""
+        cmd = ("ffmpeg -hide_banner -v error -f lavfi -i testsrc=duration=1:size=256x256:rate=5 "
+               "-c:v h264_nvenc -f null - && echo NVENC_OK || echo NVENC_FAIL")
+        r = self.ssh(cmd, timeout=60, check=False)
+        self.nvenc = "NVENC_OK" in (r.stdout or "")
+        return self.nvenc
+
+    def run_job(self, job, budget_s):
+        """Jalankan satu job di pod. Mengembalikan dict result.json dari worker pod."""
+        jid = job["id"]
+        params = json.loads(job["params_json"] or "{}")
+        remote_dir = f"/root/rg-jobs/{jid}"
+        self.ssh(f"mkdir -p {remote_dir}/out", timeout=30)
+
+        materials = []
+        if job.get("material_path"):
+            name = Path(job["material_path"]).name
+            if config.TRANSFER_MODE == "http":
+                from . import db
+                token = db.create_token(jid, job["material_path"], "download")
+                # nginx memetakan /render-jobs/{token} -> /f/{token} di dispatcher (lihat diff di MD)
+                materials.append({"name": name, "url": f"{config.PUBLIC_BASE}/{token}"})
+            else:
+                self.scp_to(job["material_path"], f"{remote_dir}/{name}")
+                materials.append({"name": name, "path": f"{remote_dir}/{name}"})
+        for extra in params.get("extra_files", []):
+            name = Path(extra).name
+            self.scp_to(extra, f"{remote_dir}/{name}")
+
+        job_spec = {"id": jid, "kind": job["kind"], "params": params, "materials": materials}
+        spec_local = Path(config.JOBS_DIR) / f"{jid}-spec.json"
+        spec_local.write_text(json.dumps(job_spec))
+        self.scp_to(spec_local, f"{remote_dir}/job.json")
+        spec_local.unlink(missing_ok=True)
+
+        worker_path = "/opt/worker/pod_worker.py"
+        probe = self.ssh(f"test -f {worker_path} && echo ada || echo tidak", timeout=30)
+        if "ada" not in probe.stdout:
+            self.scp_to(WORKER_LOCAL, "/root/pod_worker.py")
+            worker_path = "/root/pod_worker.py"
+
+        run = (f"cd {remote_dir} && {LD} timeout {int(budget_s)} "
+               f"python3 {worker_path} --job job.json --out out > run.log 2>&1; "
+               f"echo EXIT:$?; tail -3 run.log")
+        r = self.ssh(run, timeout=budget_s + 120, check=False)
+        if "EXIT:0" not in (r.stdout or ""):
+            tail = self.ssh(f"tail -5 {remote_dir}/run.log", timeout=30, check=False).stdout
+            raise PodError(f"worker pod gagal: {tail.strip()[-300:]}")
+
+        result_dir = Path(config.RESULTS_DIR) / jid
+        result_dir.mkdir(parents=True, exist_ok=True)
+        self.scp_from(f"{remote_dir}/out/.", str(result_dir))
+        self.ssh(f"rm -rf {remote_dir}", timeout=30, check=False)
+        result_file = result_dir / "result.json"
+        if not result_file.exists():
+            raise PodError("result.json tidak ditemukan di hasil pod")
+        result = json.loads(result_file.read_text())
+        result["_result_dir"] = str(result_dir)
+        return result
+
+    def terminate(self):
+        self.client.terminate(self.pod_id)
+
+
+class MockSession:
+    """Sesi pod palsu untuk tes: hasil dibuat lokal tanpa pod sungguhan."""
+
+    def __init__(self, gpu):
+        self.pod_id = "mockpod"
+        self.gpu = gpu
+        self.rate = 0.0
+        self.started_at = time.time()
+        self.nvenc = True
+
+    @property
+    def elapsed_s(self):
+        return time.time() - self.started_at
+
+    def cost_so_far(self):
+        return 0.0
+
+    def run_job(self, job, budget_s):
+        params = json.loads(job["params_json"] or "{}")
+        if job["kind"] == "asr":
+            return {
+                "ok": True, "kind": "asr",
+                "transcript": {
+                    "text": "[mock] transkrip percobaan",
+                    "language": params.get("language", "id"),
+                    "duration": 12.0,
+                    "segments": [{"id": 0, "start": 0.0, "end": 2.0,
+                                  "text": "[mock] transkrip percobaan",
+                                  "words": [{"word": "[mock]", "start": 0.0, "end": 0.8},
+                                            {"word": "transkrip", "start": 0.9, "end": 2.0}]}],
+                    "words": [{"word": "[mock]", "start": 0.0, "end": 0.8},
+                              {"word": "transkrip", "start": 0.9, "end": 2.0}],
+                },
+            }
+        return {"ok": True, "kind": "render",
+                "outputs": [{"file": "clip-001.mp4", "nvenc": True}]}
+
+    def terminate(self):
+        pass
