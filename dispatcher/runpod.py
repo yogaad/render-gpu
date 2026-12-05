@@ -98,15 +98,51 @@ class RestRunPod:
 
 
 def ssh_endpoint(pod):
-    """Ekstrak (ip, port) SSH dari objek pod v2, toleran terhadap variasi bentuk respons."""
+    """Ekstrak (host, port, user) SSH dari objek pod v2.
+
+    Bentuk nyata API v2 (terverifikasi dari payload asli 2026-12-06):
+    pod["ssh"] = {"direct": {...}|None,
+                  "proxy": {"host": "ssh.runpod.io", "port": 22,
+                            "username": "<pod>-<akun>",
+                            "command": "ssh <user>@ssh.runpod.io"}}
+    Jalur proxy selalu tersedia; "direct" dipakai lebih dulu bila ada.
+    Bentuk lama runtime.ports (list of dict) tetap didukung secara defensif;
+    entri non-dict (mis. string "22/tcp" dari field top-level "ports")
+    dilewati, BUKAN meledak — bug itulah yang membunuh setiap pod dalam
+    +-1 detik (AttributeError pada .get) sebelum SSH sempat dicoba.
+    """
+    if not isinstance(pod, dict):
+        return None
+    ssh = pod.get("ssh") or {}
+    if isinstance(ssh, dict):
+        for kind in ("direct", "proxy"):
+            ep = ssh.get(kind)
+            if isinstance(ep, dict):
+                host = ep.get("host") or ep.get("ip")
+                port = ep.get("port") or ep.get("publicPort")
+                if host and port:
+                    return host, int(port), ep.get("username") or "root"
+            elif isinstance(ep, str) and "@" in ep:
+                # bentuk string perintah: "ssh user@host [-p port]"
+                import re
+                m = re.search(r"(\S+)@(\S+)", ep)
+                if m:
+                    pm = re.search(r"-p\s+(\d+)", ep)
+                    return m.group(2), int(pm.group(1)) if pm else 22, m.group(1)
     runtime = pod.get("runtime") or {}
-    ports = runtime.get("ports") or pod.get("ports") or []
-    for p in ports:
-        if str(p.get("privatePort")) == "22" or p.get("type") == "tcp" and str(p.get("privatePort")) == "22":
-            ip = p.get("ip") or p.get("publicIp")
-            port = p.get("publicPort") or p.get("public_port")
+    ports = runtime.get("ports") if isinstance(runtime, dict) else None
+    if not ports:
+        ports = pod.get("ports") or []
+    if isinstance(ports, dict):
+        ports = list(ports.values())
+    for entry in ports:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("privatePort")) == "22":
+            ip = entry.get("ip") or entry.get("publicIp")
+            port = entry.get("publicPort") or entry.get("public_port")
             if ip and port:
-                return ip, int(port)
+                return ip, int(port), "root"
     return None
 
 

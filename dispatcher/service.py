@@ -181,6 +181,11 @@ def _start_session(first_job, dedicated=False):
                     if not pod_id:
                         raise PodError("create pod tidak mengembalikan id (stok kosong?)")
                     s = PodSession(client(), pod_id, gpu, rate)
+                    # Daftarkan pod ke KV SEKARANG (sebelum wait_ssh yang bisa
+                    # makan menit saat image ditarik): tanpa ini reaper
+                    # 15-menit bisa mengira pod sesi yang sedang start sebagai
+                    # pod yatim dan men-terminasinya di tengah jalan.
+                    db.set_kv("session_pod", pod_id)
                     try:  # tarif aktual dari API menimpa tarif tabel bila tersedia
                         actual = client().get_pod(pod_id).get("costPerHr")
                         if actual:
@@ -200,6 +205,7 @@ def _start_session(first_job, dedicated=False):
                         db.set_kv("session_pod", pod_id)
                     return s
                 except Exception as e:
+                    log.warning("start sesi gagal (%s): %s", gpu, str(e)[:200])
                     attempts.append(f"{gpu}: {str(e)[:120]}")
                     if pod_id:
                         try:

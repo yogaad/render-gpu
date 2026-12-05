@@ -22,10 +22,10 @@ class PodError(RuntimeError):
     pass
 
 
-def _ssh_args(ip, port):
+def _ssh_args(ip, port, user="root"):
     return ["ssh", "-i", str(config.SSH_KEY), "-p", str(port),
             "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-            "-o", "ConnectTimeout=10", f"root@{ip}"]
+            "-o", "ConnectTimeout=10", f"{user}@{ip}"]
 
 
 def _scp_args(port):
@@ -42,6 +42,7 @@ class PodSession:
         self.started_at = time.time()
         self.ip = None
         self.port = None
+        self.user = "root"
         self.nvenc = None
 
     @property
@@ -57,7 +58,7 @@ class PodSession:
             pod = self.client.get_pod(self.pod_id)
             ep = runpod.ssh_endpoint(pod)
             if ep:
-                self.ip, self.port = ep
+                self.ip, self.port, self.user = ep
                 r = self.ssh("true", timeout=15, check=False)
                 if r.returncode == 0:
                     return
@@ -65,20 +66,20 @@ class PodSession:
         raise PodError("pod tidak siap SSH dalam batas waktu")
 
     def ssh(self, cmd, timeout=120, check=True):
-        r = subprocess.run(_ssh_args(self.ip, self.port) + [cmd],
+        r = subprocess.run(_ssh_args(self.ip, self.port, self.user) + [cmd],
                            capture_output=True, text=True, timeout=timeout)
         if check and r.returncode != 0:
             raise PodError(f"ssh gagal ({r.returncode}): {r.stderr[-300:]}")
         return r
 
     def scp_to(self, local, remote):
-        r = subprocess.run(_scp_args(self.port) + [str(local), f"root@{self.ip}:{remote}"],
+        r = subprocess.run(_scp_args(self.port) + [str(local), f"{self.user}@{self.ip}:{remote}"],
                            capture_output=True, text=True, timeout=600)
         if r.returncode != 0:
             raise PodError(f"scp upload gagal: {r.stderr[-300:]}")
 
     def scp_from(self, remote, local):
-        r = subprocess.run(_scp_args(self.port) + ["-r", f"root@{self.ip}:{remote}", str(local)],
+        r = subprocess.run(_scp_args(self.port) + ["-r", f"{self.user}@{self.ip}:{remote}", str(local)],
                            capture_output=True, text=True, timeout=600)
         if r.returncode != 0:
             raise PodError(f"scp download gagal: {r.stderr[-300:]}")
