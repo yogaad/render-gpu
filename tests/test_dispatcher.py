@@ -96,6 +96,31 @@ def test_file_token_expiry(tmp_path):
         assert c.get(f"/f/{token}").status_code == 404  # kedaluwarsa -> ditolak
 
 
+def test_job_proses_flow(tmp_path):
+    """Model job resmi mas: 'proses' = Whisper + preview 480p dari video penuh."""
+    material = tmp_path / "source.mp4"
+    material.write_bytes(b"video-mock")
+    with TestClient(app) as c:
+        r = c.post("/jobs", json={"app": "ytclip", "kind": "proses",
+                                  "material_path": str(material),
+                                  "params": {"language": "id"}})
+        assert r.status_code == 201
+        job = _wait_done(c, r.json()["id"])
+        assert job["status"] == "done"
+        assert job["result"]["transcript"]["words"]
+        assert job["result"]["preview"]["file"] == "preview.mp4"
+
+
+def test_gpu_candidate_order():
+    """Kebijakan stok mas: A5000 -> A4000 -> A4500 -> 4000 Ada -> 3090; batas 10 menit."""
+    from dispatcher import config
+    ids = [g for g, _ in config.GPU_CANDIDATES]
+    assert ids == ["NVIDIA RTX A5000", "NVIDIA RTX A4000", "NVIDIA RTX A4500",
+                   "NVIDIA RTX 4000 Ada Generation", "NVIDIA GeForce RTX 3090"]
+    assert config.STOCK_BUDGET_SECONDS == 600
+    assert config.ENCODE_KINDS == ("proses", "render")
+
+
 def test_cost_log_written():
     lines = [json.loads(l) for l in open(db.config.COST_LOG) if l.strip()]
     assert any(l["app"] == "ytclip" and l["status"] == "success" for l in lines)

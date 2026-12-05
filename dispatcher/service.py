@@ -26,7 +26,7 @@ def client():
     return _client
 
 
-def _log_job(job, status, pod_seconds=0, cost=0.0, gpu=None, note=None):
+def _log_job(job, status, pod_seconds=0, cost=0.0, gpu=None, note=None, transfer=None):
     params = json.loads(job["params_json"] or "{}")
     result = {}
     if job.get("result_json"):
@@ -37,12 +37,20 @@ def _log_job(job, status, pod_seconds=0, cost=0.0, gpu=None, note=None):
     duration = params.get("duration_s")
     if duration is None and isinstance(result.get("transcript"), dict):
         duration = result["transcript"].get("duration")
-    db.append_cost_log({
+    entry = {
         "job_id": job["id"], "app": job["app"], "kind": job["kind"],
         "video_duration_s": duration, "gpu": gpu or job.get("gpu"),
         "pod_seconds": int(pod_seconds), "cost_usd": round(cost, 4),
         "status": status, "note": note,
-    })
+    }
+    # Kecepatan transfer terukur WAJIB tercatat (keputusan mas): gabungan ukur sisi
+    # dispatcher (scp) + sisi pod (tarik HTTP, dilaporkan worker di result._transfer).
+    t = dict(transfer or {})
+    if isinstance(result.get("_transfer"), dict):
+        t.update(result["_transfer"])
+    if t:
+        entry["transfer"] = t
+    db.append_cost_log(entry)
 
 
 def _cleanup_job_files(job):
@@ -73,8 +81,10 @@ def _prepare_material(job):
     job_dir.mkdir(parents=True, exist_ok=True)
     try:
         if "youtube.com" in url or "youtu.be" in url:
-            out = job_dir / "source.mp4"
-            r = subprocess.run(["yt-dlp", "-f", "bv*+ba/b", "--merge-output-format", "mp4",
+            # Model job resmi: pod menarik VIDEO penuh (job proses/render); untuk job
+            # asr via /jobs pun video utuh diunduh — Whisper di pod mengekstrak audio.
+            # -k: file sumber asli (termasuk audio terpisah) dipertahankan di folder job.
+            r = subprocess.run(["yt-dlp", "-k", "-f", "bv*+ba/b", "--merge-output-format", "mp4",
                                 "-o", str(job_dir / "source.%(ext)s"), url],
                                capture_output=True, text=True, timeout=1800)
             files = sorted(job_dir.glob("source.*"))
@@ -100,47 +110,71 @@ def _prepare_material(job):
         return False
 
 
-def _start_session(first_job):
-    """Nyalakan pod. A5000 utama; 3090 hanya cadangan job ASR. Probe NVENC untuk render."""
+def _start_session(first_job, dedicated=False):
+    """Nyalakan pod mengikuti kebijakan stok GPU mas (2026-12-06 03:06).
+
+    Kandidat dicoba BERURUTAN (A5000 -> A4000 -> A4500 -> 4000 Ada -> 3090).
+    Job encode (proses/render) WAJIB lolos probe NVENC nyata di pod; host yang
+    gagal probe diterminasi lalu kandidat berikutnya dicoba (maks 2 host/GPU).
+    Job ASR murni tidak butuh probe. Total tunggu/retry stok dibatasi
+    STOCK_BUDGET_SECONDS (10 menit, pod belum nyala = gratis); lewat itu
+    PodError('GPU_STOCK_EXHAUSTED: ...') -> job jatuh ke fallback.
+    dedicated=True (job render): sesi TIDAK disimpan sebagai sesi bersama —
+    pod baru khusus job itu, diterminasi pemanggil setelah job selesai.
+    """
     global _session
-    needs_render = first_job["kind"] == "render"
-    attempts = []
+    needs_encode = first_job["kind"] in config.ENCODE_KINDS
     if config.EXECUTOR == "mock":
-        _session = MockSession(config.GPU_PRIMARY)
-        db.set_kv("session_pod", _session.pod_id)
-        return _session
-    candidates = [(config.GPU_PRIMARY, config.GPU_PRIMARY_RATE)]
-    if not needs_render:
-        candidates.append((config.GPU_ASR_FALLBACK, config.GPU_ASR_FALLBACK_RATE))
-    last_err = None
-    for gpu, rate in candidates:
-        for host_try in range(2 if needs_render else 1):
-            pod_id = None
-            try:
-                pod_id = client().create_pod(f"{config.POD_NAME_PREFIX}-{int(time.time())}", gpu)
-                if not pod_id:
-                    raise PodError("create pod tidak mengembalikan id")
-                s = PodSession(client(), pod_id, gpu, rate)
-                s.wait_ssh()
-                if config.POD_BOOTSTRAP:
-                    s.bootstrap()
-                nvenc_ok = s.probe_nvenc()
-                if needs_render and not nvenc_ok:
-                    attempts.append(f"{gpu} host {host_try + 1}: NVENC tidak tersedia")
-                    s.terminate()
-                    continue
-                _session = s
-                db.set_kv("session_pod", pod_id)
-                return s
-            except Exception as e:
-                last_err = e
-                attempts.append(f"{gpu}: {e}")
-                if pod_id:
-                    try:
-                        client().terminate(pod_id)
+        s = MockSession(config.GPU_PRIMARY)
+        if not dedicated:
+            _session = s
+            db.set_kv("session_pod", s.pod_id)
+        return s
+    deadline = time.time() + config.STOCK_BUDGET_SECONDS
+    attempts = []
+    while time.time() < deadline:
+        for gpu, rate in config.GPU_CANDIDATES:
+            if time.time() >= deadline:
+                break
+            probe_fails = 0
+            while time.time() < deadline and probe_fails < 2:
+                pod_id = None
+                try:
+                    pod_id = client().create_pod(
+                        f"{config.POD_NAME_PREFIX}-{int(time.time())}", gpu)
+                    if not pod_id:
+                        raise PodError("create pod tidak mengembalikan id (stok kosong?)")
+                    s = PodSession(client(), pod_id, gpu, rate)
+                    try:  # tarif aktual dari API menimpa tarif tabel bila tersedia
+                        actual = client().get_pod(pod_id).get("costPerHr")
+                        if actual:
+                            s.rate = float(actual)
                     except Exception:
                         pass
-    raise PodError(f"semua kandidat GPU gagal: {attempts or last_err}")
+                    s.wait_ssh(timeout=max(30, min(240, int(deadline - time.time()))))
+                    if config.POD_BOOTSTRAP:
+                        s.bootstrap()
+                    if needs_encode and not s.probe_nvenc():
+                        attempts.append(f"{gpu}: probe NVENC gagal di host")
+                        s.terminate()
+                        probe_fails += 1
+                        continue
+                    if not dedicated:
+                        _session = s
+                        db.set_kv("session_pod", pod_id)
+                    return s
+                except Exception as e:
+                    attempts.append(f"{gpu}: {str(e)[:120]}")
+                    if pod_id:
+                        try:
+                            client().terminate(pod_id)
+                        except Exception:
+                            pass
+                    break  # buat pod gagal (umumnya stok) -> kandidat berikutnya
+        if time.time() < deadline:
+            time.sleep(15)  # putaran berikutnya sampai batas 10 menit
+    raise PodError(f"GPU_STOCK_EXHAUSTED: stok/probe gagal dalam "
+                   f"{config.STOCK_BUDGET_SECONDS} dtk: {attempts[-6:]}")
 
 
 def _stop_session():
@@ -173,32 +207,59 @@ def _process(job):
         _cleanup_job_files(job)
         return
 
-    if _session is None:
+    # Job render: pod BARU khusus (dedicated). Job asr/proses: sesi bersama selama
+    # antrean terisi; antrean kosong -> sesi diterminasi run_loop.
+    dedicated = job["kind"] == "render"
+    session = None
+    if dedicated:
+        if _session is not None:
+            _stop_session()
         try:
-            _start_session(job)
+            session = _start_session(job, dedicated=True)
         except PodError as e:
+            note = "gpu_stock_exhausted" if "GPU_STOCK_EXHAUSTED" in str(e) else "pod_start_failed"
             db.update_job(job["id"], status="fallback", error=str(e), finished_at=time.time())
-            _log_job(job, "fallback", note="pod_start_failed")
+            _log_job(job, "fallback", note=note)
             _cleanup_job_files(job)
             return
+    else:
+        if _session is None:
+            try:
+                _start_session(job)
+            except PodError as e:
+                note = "gpu_stock_exhausted" if "GPU_STOCK_EXHAUSTED" in str(e) else "pod_start_failed"
+                db.update_job(job["id"], status="fallback", error=str(e), finished_at=time.time())
+                _log_job(job, "fallback", note=note)
+                _cleanup_job_files(job)
+                return
+        session = _session
 
-    db.update_job(job["id"], status="running", pod_id=_session.pod_id, gpu=_session.gpu)
-    turn_start = _session.elapsed_s
-    budget_s = config.MAX_JOB_USD / max(_session.rate, 0.01) * 3600
+    db.update_job(job["id"], status="running", pod_id=session.pod_id, gpu=session.gpu)
+    turn_start = session.elapsed_s
+    budget_s = config.MAX_JOB_USD / max(session.rate, 0.01) * 3600
     try:
-        result = _session.run_job(db.get_job(job["id"]), budget_s)
-        pod_seconds = _session.elapsed_s - turn_start
-        cost = pod_seconds / 3600.0 * _session.rate
+        result = session.run_job(db.get_job(job["id"]), budget_s)
+        pod_seconds = session.elapsed_s - turn_start
+        cost = pod_seconds / 3600.0 * session.rate
         db.update_job(job["id"], status="done", result_json=json.dumps(result),
                       cost_usd=cost, pod_seconds=int(pod_seconds), finished_at=time.time())
-        _log_job(db.get_job(job["id"]), "success", pod_seconds, cost)
+        _log_job(db.get_job(job["id"]), "success", pod_seconds, cost,
+                 transfer=getattr(session, "last_transfer", None))
     except Exception as e:
-        pod_seconds = _session.elapsed_s - turn_start
-        cost = pod_seconds / 3600.0 * _session.rate
+        pod_seconds = session.elapsed_s - turn_start
+        cost = pod_seconds / 3600.0 * session.rate
         db.update_job(job["id"], status="fallback", error=str(e)[:500],
                       cost_usd=cost, pod_seconds=int(pod_seconds), finished_at=time.time())
-        _log_job(db.get_job(job["id"]), "fallback", pod_seconds, cost, note="pod_error")
-        _stop_session()  # pod bermasalah -> jangan dipakai job berikutnya
+        _log_job(db.get_job(job["id"]), "fallback", pod_seconds, cost, note="pod_error",
+                 transfer=getattr(session, "last_transfer", None))
+        if not dedicated:
+            _stop_session()  # pod bersama bermasalah -> jangan dipakai job berikutnya
+    finally:
+        if dedicated and session is not None:
+            try:
+                session.terminate()  # pod render selalu diterminasi setelah job-nya
+            except Exception:
+                pass
     _cleanup_job_files(job)
 
 

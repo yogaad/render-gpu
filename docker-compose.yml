@@ -1,0 +1,40 @@
+# render-gpu dispatcher — service Docker SATU NETWORK dengan worker ytclip
+# (koreksi arsitektur mas 2026-12-06, menggantikan rancangan systemd user service).
+#
+# - Worker ytclip memanggil:  http://render-gpu:47210/v1/audio/transcriptions
+#   (diisi ke GPU_ASR_URL saat aktivasi Tahap 1 — perlu izin mas, belum aktif)
+# - Port di-publish HANYA ke 127.0.0.1 host: untuk nginx /render-jobs/ (proxy_pass)
+#   dan kelak aplikasi non-Docker (orbquoted/stickclip).
+# - Kunci RunPod masuk lewat env_file DI LUAR repo (~/.config/render-gpu/
+#   dispatcher.env, chmod 600) — tidak tertulis di file ini, tidak di image.
+services:
+  render-gpu:
+    build:
+      context: .
+      dockerfile: Dockerfile.dispatcher
+    image: render-gpu:local
+    container_name: render-gpu
+    restart: unless-stopped
+    env_file:
+      - /home/imeijistudio/.config/render-gpu/dispatcher.env
+    environment:
+      RG_PORT: "47210"
+      RG_DATA_DIR: /app/data
+      RG_RESULTS_DIR: /results
+      RG_COST_LOG: /app/data/render-log.jsonl
+      RG_SSH_KEY: /run/secrets/runpod_ed25519
+    ports:
+      - "127.0.0.1:47210:47210"
+    volumes:
+      - ./data:/app/data                    # antrean SQLite + bahan/hasil job dispatcher
+      - ./results:/results                  # folder hasil khusus (tulis)
+      - /opt/ytclip-v2/data:/ytclip-data:ro # source ytclip READ-ONLY — video TIDAK disalin
+      - /home/imeijistudio/.ssh/runpod_ed25519:/run/secrets/runpod_ed25519:ro
+      - /home/imeijistudio/.ssh/runpod_ed25519.pub:/run/secrets/runpod_ed25519.pub:ro
+    networks:
+      - ytclip
+
+networks:
+  ytclip:
+    external: true
+    name: ytclip-v2_default

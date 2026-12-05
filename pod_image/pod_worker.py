@@ -4,8 +4,11 @@
 Baca job.json {id, kind, params, materials:[{name, path|url}]}, kerjakan, tulis out/result.json.
 - asr    : faster-whisper large-v3-turbo, vad_filter=True (WAJIB — tanpa VAD ada halusinasi
            intro), word_timestamps=True (timestamp kata ASLI, bukan bagi-rata).
-- render : ffmpeg per klip (potong -> crop 9:16 -> burn-in subtitle -> h264_nvenc;
-           NVENC gagal -> libx264 dan dicatat di hasil).
+- proses : PARALEL di pod: Whisper turbo (audio dari video) + preview 480p NVENC
+           (-hwaccel cuda). Transkrip + preview dikembalikan.
+- render : per momen: ekstrak -c copy (padding ±2 dtk) -> trim -> crop 9:16 ->
+           burn-in subtitle (diiris dari transkrip, waktu digeser) -> h264_nvenc;
+           NVENC gagal -> libx264 dan dicatat di hasil.
 """
 import argparse
 import json
@@ -22,15 +25,24 @@ def sh(cmd, **kw):
 
 
 def fetch_materials(job, workdir):
+    """Unduh bahan lewat tautan HTTP bila ada URL; ukur kecepatan tarik (MB/s)
+    untuk log dispatcher (kriteria mas: HTTP >= 15 MB/s stabil)."""
+    import time
     local = {}
+    stats = {}
     for m in job.get("materials", []):
         dest = workdir / m["name"]
         if m.get("url"):
+            t0 = time.time()
             urllib.request.urlretrieve(m["url"], dest)
+            dt = max(time.time() - t0, 0.01)
+            stats = {"mode": "http",
+                     "down_MBps": round(dest.stat().st_size / 1e6 / dt, 2),
+                     "bytes": dest.stat().st_size}
         elif m.get("path"):
             dest = Path(m["path"])
         local[m["name"]] = dest
-    return local
+    return local, stats
 
 
 def do_asr(job, workdir, outdir, materials):
@@ -72,28 +84,99 @@ def do_asr(job, workdir, outdir, materials):
     return {"ok": True, "kind": "asr", "transcript": transcript}
 
 
+def do_proses(job, workdir, outdir, materials):
+    """Job 'proses': Whisper + preview 480p NVENC berjalan PARALEL di pod."""
+    import threading
+
+    src = next(iter(materials.values()))
+    holder = {}
+
+    def _whisper():
+        try:
+            holder["asr"] = do_asr(job, workdir, outdir, materials)
+        except Exception as e:  # diteruskan setelah thread preview selesai
+            holder["asr_error"] = e
+
+    t = threading.Thread(target=_whisper)
+    t.start()
+    preview = outdir / "preview.mp4"
+    r = sh(f"ffmpeg -v error -y -hwaccel cuda -i \"{src}\" -vf scale=-2:480 "
+           f"-c:v h264_nvenc -preset p4 -b:v 1200k -c:a aac -b:a 96k \"{preview}\"")
+    encoder = "h264_nvenc"
+    if r.returncode != 0 or not preview.exists():
+        encoder = "libx264"
+        r = sh(f"ffmpeg -v error -y -i \"{src}\" -vf scale=-2:480 "
+               f"-c:v libx264 -preset veryfast -crf 23 -c:a aac -b:a 96k \"{preview}\"")
+        if r.returncode != 0:
+            raise RuntimeError(f"preview gagal: {r.stderr[-200:]}")
+    t.join()
+    if "asr_error" in holder:
+        raise holder["asr_error"]
+    return {"ok": True, "kind": "proses",
+            "transcript": holder["asr"]["transcript"],
+            "preview": {"file": "preview.mp4", "encoder": encoder,
+                        "bytes": preview.stat().st_size}}
+
+
+def _ts(t):
+    h, rem = divmod(max(t, 0.0), 3600)
+    m, s = divmod(rem, 60)
+    return f"{int(h):02d}:{int(m):02d}:{s:06.3f}".replace(".", ",")
+
+
+def _clip_srt(segments, start, end):
+    """Iris segmen transkrip ke jendela klip dan geser waktunya ke 0."""
+    lines, n = [], 0
+    for seg in segments or []:
+        if seg["end"] <= start or seg["start"] >= end:
+            continue
+        n += 1
+        lines.append(f"{n}\n{_ts(seg['start'] - start)} --> {_ts(seg['end'] - start)}\n"
+                     f"{seg['text'].strip()}\n")
+    return "\n".join(lines)
+
+
 def do_render(job, workdir, outdir, materials):
+    """Job 'render': pod BARU per job (diatur dispatcher). Per momen: ekstrak
+    -c copy dengan padding ±2 dtk -> trim presisi -> crop 9:16 -> burn-in
+    subtitle dari transkrip -> NVENC."""
     params = job.get("params", {})
     src = next(iter(materials.values()))
-    srt = materials.get("transcript.srt") or materials.get("subtitles.srt")
+    transcript = params.get("transcript") or {}
+    if not transcript and "transcript.json" in materials:
+        transcript = json.loads(Path(materials["transcript.json"]).read_text())
+    segments = transcript.get("segments") or []
     outputs = []
     for i, clip in enumerate(params.get("clips", [])):
         name = clip.get("output") or f"clip-{i + 1:03d}.mp4"
         dest = outdir / name
+        start = float(clip["start"])
+        end = float(clip.get("end") or start + float(clip.get("duration", 0)))
+        dur = end - start
+        raw = workdir / f"raw-{i + 1:03d}.mp4"
+        pad_start = max(0.0, start - 2.0)
+        r = sh(f"ffmpeg -v error -y -ss {pad_start} -i \"{src}\" "
+               f"-t {end - pad_start + 2.0} -c copy \"{raw}\"")
+        if r.returncode != 0:
+            raise RuntimeError(f"ekstrak -c copy gagal untuk {name}: {r.stderr[-200:]}")
         vf = []
         if clip.get("crop", "center") == "center":
             vf.append("crop=ih*9/16:ih,scale=1080:1920")
-        if clip.get("subtitles", bool(srt)) and srt:
-            vf.append(f"subtitles={srt}:force_style='FontSize=22,PrimaryColour=&HFFFFFF,"
-                      f"OutlineColour=&H80000000,BorderStyle=1,Outline=2'")
+        if clip.get("subtitles", True) and segments:
+            srt_path = workdir / f"clip-{i + 1:03d}.srt"
+            srt_path.write_text(_clip_srt(segments, start, end))
+            vf.append(f"subtitles={srt_path}:force_style='FontSize=22,"
+                      f"PrimaryColour=&HFFFFFF,OutlineColour=&H80000000,"
+                      f"BorderStyle=1,Outline=2'")
         vf_arg = f"-vf {','.join(vf)}" if vf else ""
-        base = (f"ffmpeg -v error -y -ss {clip['start']} -i \"{src}\" -t {clip['duration']} {vf_arg}")
+        base = (f"ffmpeg -v error -y -ss {start - pad_start} -i \"{raw}\" -t {dur} {vf_arg}")
         r = sh(f"{base} -c:v h264_nvenc -preset p4 -b:v 6M -c:a aac \"{dest}\"")
         nvenc = r.returncode == 0 and dest.exists()
         if not nvenc:
             r = sh(f"{base} -c:v libx264 -preset medium -crf 20 -c:a aac \"{dest}\"")
             if r.returncode != 0:
                 raise RuntimeError(f"ffmpeg gagal untuk {name}: {r.stderr[-200:]}")
+        raw.unlink(missing_ok=True)
         outputs.append({"file": name, "nvenc": nvenc,
                         "bytes": dest.stat().st_size})
     return {"ok": True, "kind": "render", "outputs": outputs}
@@ -108,13 +191,17 @@ def main():
     outdir = Path(args.out)
     outdir.mkdir(parents=True, exist_ok=True)
     job = json.loads(Path(args.job).read_text())
-    materials = fetch_materials(job, workdir)
+    materials, transfer_stats = fetch_materials(job, workdir)
     if job["kind"] == "asr":
         result = do_asr(job, workdir, outdir, materials)
+    elif job["kind"] == "proses":
+        result = do_proses(job, workdir, outdir, materials)
     elif job["kind"] == "render":
         result = do_render(job, workdir, outdir, materials)
     else:
         raise ValueError(f"kind tidak dikenal: {job['kind']}")
+    if transfer_stats:
+        result["_transfer"] = transfer_stats
     (outdir / "result.json").write_text(json.dumps(result, ensure_ascii=False))
     print("OK", job["kind"])
 

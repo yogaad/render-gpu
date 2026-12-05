@@ -1,0 +1,11 @@
+# Image VERIFIKASI parsial (kecil): cek ffmpeg NVENC + font + sshd + skrip worker
+# tanpa layer pip CUDA/model. Bukan image produksi — lihat Dockerfile untuk yang asli.
+FROM python:3.12-slim-bookworm
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      openssh-server fonts-dejavu-core ffmpeg curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY pod_worker.py /opt/worker/pod_worker.py
+COPY entrypoint.sh /entrypoint.sh
+RUN mkdir -p /run/sshd /root/.ssh && chmod +x /entrypoint.sh
+CMD ["/bin/bash"]

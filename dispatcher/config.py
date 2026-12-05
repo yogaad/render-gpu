@@ -1,4 +1,7 @@
-"""Konfigurasi render-gpu dispatcher. Semua lewat env (config.env di server)."""
+"""Konfigurasi render-gpu dispatcher. Semua lewat env.
+
+Di produksi env disuntik Docker Compose dari env file DI LUAR repo:
+~/.config/render-gpu/dispatcher.env (berisi RUNPOD_API_KEY dkk)."""
 import os
 from pathlib import Path
 
@@ -15,7 +18,7 @@ HOST = _env("RG_HOST", "127.0.0.1")
 PORT = int(_env("RG_PORT", "47210"))
 DATA_DIR = Path(_env("RG_DATA_DIR", str(BASE_DIR / "data")))
 JOBS_DIR = DATA_DIR / "jobs"          # folder job sementara (bahan unduhan/upload)
-RESULTS_DIR = DATA_DIR / "results"    # hasil job yang sudah diunduh dari pod
+RESULTS_DIR = Path(_env("RG_RESULTS_DIR", str(DATA_DIR / "results")))  # hasil dari pod
 DB_PATH = Path(_env("RG_DB", str(DATA_DIR / "queue.db")))
 COST_LOG = Path(_env("RG_COST_LOG", str(HOME / "exort" / "render-log.jsonl")))
 
@@ -33,10 +36,22 @@ POD_BOOTSTRAP = _env("RG_POD_BOOTSTRAP", "0") == "1"  # hanya untuk image tanpa 
 POD_NAME_PREFIX = "render-gpu"
 CONTAINER_DISK_GB = int(_env("RG_CONTAINER_DISK_GB", "20"))
 
-GPU_PRIMARY = _env("RG_GPU_PRIMARY", "NVIDIA RTX A5000")
-GPU_PRIMARY_RATE = float(_env("RG_GPU_PRIMARY_RATE", "0.16"))   # $/jam Community (cek 2026-12-06)
-GPU_ASR_FALLBACK = _env("RG_GPU_ASR_FALLBACK", "NVIDIA RTX 3090")
-GPU_ASR_FALLBACK_RATE = float(_env("RG_GPU_ASR_FALLBACK_RATE", "0.22"))
+# Kebijakan stok GPU (mas, 2026-12-06 03:06): kandidat dicoba BERURUTAN bila stok
+# kosong. Job encode (proses/render) wajib lolos probe NVENC di pod; job ASR murni
+# tidak. Menunggu stok gratis (pod belum nyala) tapi total tunggu/retry dibatasi
+# STOCK_BUDGET_SECONDS, lalu job jatuh ke fallback. Tarif = Community teramati
+# 2026-12-06; tarif aktual dari respons API (costPerHr) menimpa nilai ini bila ada.
+GPU_CANDIDATES = [
+    ("NVIDIA RTX A5000", 0.16),
+    ("NVIDIA RTX A4000", 0.16),
+    ("NVIDIA RTX A4500", 0.20),
+    ("NVIDIA RTX 4000 Ada Generation", 0.20),
+    ("NVIDIA GeForce RTX 3090", 0.22),
+]
+GPU_PRIMARY = GPU_CANDIDATES[0][0]
+GPU_PRIMARY_RATE = GPU_CANDIDATES[0][1]
+ENCODE_KINDS = ("proses", "render")
+STOCK_BUDGET_SECONDS = int(_env("RG_STOCK_BUDGET_SECONDS", "600"))  # maks 10 menit
 
 MAX_JOB_USD = float(_env("RG_MAX_JOB_USD", "0.50"))
 MAX_DAY_USD = float(_env("RG_MAX_DAY_USD", "1.00"))

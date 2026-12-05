@@ -103,6 +103,7 @@ class PodSession:
         self.ssh(f"mkdir -p {remote_dir}/out", timeout=30)
 
         materials = []
+        self.last_transfer = {"mode": config.TRANSFER_MODE}
         if job.get("material_path"):
             name = Path(job["material_path"]).name
             if config.TRANSFER_MODE == "http":
@@ -111,7 +112,11 @@ class PodSession:
                 # nginx memetakan /render-jobs/{token} -> /f/{token} di dispatcher (lihat diff di MD)
                 materials.append({"name": name, "url": f"{config.PUBLIC_BASE}/{token}"})
             else:
+                size = Path(job["material_path"]).stat().st_size
+                t0 = time.time()
                 self.scp_to(job["material_path"], f"{remote_dir}/{name}")
+                dt = max(time.time() - t0, 0.01)
+                self.last_transfer["up_MBps"] = round(size / 1e6 / dt, 2)
                 materials.append({"name": name, "path": f"{remote_dir}/{name}"})
         for extra in params.get("extra_files", []):
             name = Path(extra).name
@@ -139,7 +144,11 @@ class PodSession:
 
         result_dir = Path(config.RESULTS_DIR) / jid
         result_dir.mkdir(parents=True, exist_ok=True)
+        t0 = time.time()
         self.scp_from(f"{remote_dir}/out/.", str(result_dir))
+        dt = max(time.time() - t0, 0.01)
+        total = sum(f.stat().st_size for f in result_dir.rglob("*") if f.is_file())
+        self.last_transfer["down_MBps"] = round(total / 1e6 / dt, 2)
         self.ssh(f"rm -rf {remote_dir}", timeout=30, check=False)
         result_file = result_dir / "result.json"
         if not result_file.exists():
@@ -161,6 +170,7 @@ class MockSession:
         self.rate = 0.0
         self.started_at = time.time()
         self.nvenc = True
+        self.last_transfer = {"mode": "mock"}
 
     @property
     def elapsed_s(self):
@@ -171,21 +181,22 @@ class MockSession:
 
     def run_job(self, job, budget_s):
         params = json.loads(job["params_json"] or "{}")
+        transcript = {
+            "text": "[mock] transkrip percobaan",
+            "language": params.get("language", "id"),
+            "duration": 12.0,
+            "segments": [{"id": 0, "start": 0.0, "end": 2.0,
+                          "text": "[mock] transkrip percobaan",
+                          "words": [{"word": "[mock]", "start": 0.0, "end": 0.8},
+                                    {"word": "transkrip", "start": 0.9, "end": 2.0}]}],
+            "words": [{"word": "[mock]", "start": 0.0, "end": 0.8},
+                      {"word": "transkrip", "start": 0.9, "end": 2.0}],
+        }
         if job["kind"] == "asr":
-            return {
-                "ok": True, "kind": "asr",
-                "transcript": {
-                    "text": "[mock] transkrip percobaan",
-                    "language": params.get("language", "id"),
-                    "duration": 12.0,
-                    "segments": [{"id": 0, "start": 0.0, "end": 2.0,
-                                  "text": "[mock] transkrip percobaan",
-                                  "words": [{"word": "[mock]", "start": 0.0, "end": 0.8},
-                                            {"word": "transkrip", "start": 0.9, "end": 2.0}]}],
-                    "words": [{"word": "[mock]", "start": 0.0, "end": 0.8},
-                              {"word": "transkrip", "start": 0.9, "end": 2.0}],
-                },
-            }
+            return {"ok": True, "kind": "asr", "transcript": transcript}
+        if job["kind"] == "proses":
+            return {"ok": True, "kind": "proses", "transcript": transcript,
+                    "preview": {"file": "preview.mp4", "encoder": "h264_nvenc"}}
         return {"ok": True, "kind": "render",
                 "outputs": [{"file": "clip-001.mp4", "nvenc": True}]}
 

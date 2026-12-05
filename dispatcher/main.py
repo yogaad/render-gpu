@@ -49,8 +49,8 @@ def health():
 @app.post("/jobs", status_code=201)
 def create_job(body: dict):
     kind = body.get("kind")
-    if kind not in ("asr", "render"):
-        raise HTTPException(400, "kind harus 'asr' atau 'render'")
+    if kind not in ("asr", "proses", "render"):
+        raise HTTPException(400, "kind harus 'asr', 'proses', atau 'render'")
     material = body.get("material_path")
     params = body.get("params") or {}
     if material and not Path(material).exists():

@@ -7,15 +7,13 @@ ENV DEBIAN_FRONTEND=noninteractive \
     HF_HUB_OFFLINE=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      openssh-server fonts-dejavu-core curl ca-certificates xz-utils \
+      openssh-server fonts-dejavu-core ffmpeg curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# ffmpeg static (build resmi johnvansickle, termasuk encoder h264_nvenc;
-# libnvidia-encode.so.1 tetap berasal dari driver host saat runtime — dispatcher mem-probe-nya)
-RUN curl -fsSL https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz \
-      | tar -xJ -C /tmp \
-    && cp /tmp/ffmpeg-*-amd64-static/ffmpeg /tmp/ffmpeg-*-amd64-static/ffprobe /usr/local/bin/ \
-    && rm -rf /tmp/ffmpeg-*
+# ffmpeg dari apt Debian bookworm — TERVERIFIKASI memuat h264_nvenc/hevc_nvenc.
+# (Build static johnvansickle 7.0.2 terverifikasi TIDAK punya encoder NVENC sama
+# sekali — jangan pakai.) libnvidia-encode.so.1 berasal dari driver host saat
+# runtime; dispatcher tetap mem-probe encode nyata sebelum kerja.
 
 RUN pip install --no-cache-dir \
       "faster-whisper>=1.0,<2" nvidia-cublas-cu12 nvidia-cudnn-cu12 nvidia-cuda-runtime-cu12

@@ -1,7 +1,10 @@
 """Klien RunPod REST v2 (jalur yang terbukti di benchmark 2026-12-06) + mock untuk tes.
 
-API key diambil dari aikeys server (nama `runio_api_key`) dan TIDAK pernah ditulis ke log/repo.
+API key: env RUNPOD_API_KEY lebih dulu (di container: dari env file di luar repo),
+fallback aikeys server (nama `runio_api_key`) untuk jalan di host. Nilai TIDAK
+pernah ditulis ke log/repo.
 """
+import os
 import subprocess
 import time
 
@@ -14,12 +17,15 @@ GQL = "https://api.runpod.io/graphql"
 
 
 def _api_key():
+    key = os.environ.get("RUNPOD_API_KEY")
+    if key:
+        return key.strip()
     out = subprocess.run(
         [config.AIKEYS_BIN, "get", config.AIKEYS_RUNPOD_NAME],
         capture_output=True, text=True, timeout=15,
     )
     if out.returncode != 0:
-        raise RuntimeError("gagal mengambil API key RunPod dari aikeys")
+        raise RuntimeError("gagal mengambil API key RunPod (env/aikeys)")
     return out.stdout.strip()
 
 

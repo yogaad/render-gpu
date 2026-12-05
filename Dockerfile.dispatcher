@@ -1,0 +1,19 @@
+# Image service dispatcher render-gpu (bukan image pod).
+# Jalan sebagai container di network ytclip-v2_default — lihat docker-compose.yml.
+FROM python:3.12-slim-bookworm
+
+ENV PYTHONUNBUFFERED=1
+
+# openssh-client: executor pod memakai ssh/scp ke pod RunPod.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      openssh-client ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt yt-dlp
+COPY dispatcher/ ./dispatcher/
+COPY pod_image/pod_worker.py ./pod_image/pod_worker.py
+
+# Host 0.0.0.0 hanya di DALAM container; publish di host dibatasi 127.0.0.1 oleh compose.
+CMD ["python", "-m", "uvicorn", "dispatcher.main:app", "--host", "0.0.0.0", "--port", "47210"]
