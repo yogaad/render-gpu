@@ -1,4 +1,6 @@
 #!/bin/bash
+# USANG (2026-12-06): jalur resmi image pod sekarang GitHub Actions
+# (.github/workflows/build-pod-image.yml, GITHUB_TOKEN + package PUBLIC).
 # Build image worker + push ke GHCR privat bila token `ghcr` sudah ada di aikeys.
 # Token dibuat mas sendiri (write:packages + read:packages) dan disimpan via aikeys
 # dengan nama `ghcr`. Nilai token tidak pernah dicetak.
