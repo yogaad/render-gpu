@@ -1,0 +1,53 @@
+name: deploy
+
+# Deploy dispatcher render-gpu di server imeijistudio.
+# Pola sama seperti ytclip-v2: runner self-hosted KHUSUS repo ini
+# (label: render-gpu), bekerja di checkout kanonis ~/render-gpu,
+# build image dispatcher (kecil, ±300 MB) + restart container.
+# Cara mendaftarkan runner: docs/runner-setup.md.
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-render-gpu
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/master'
+    runs-on: [self-hosted, render-gpu]
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: /home/imeijistudio/render-gpu
+    steps:
+      - name: Ambil kode
+        run: |
+          git fetch origin master
+          git checkout master
+          git merge --ff-only "$GITHUB_SHA"
+
+      - name: Build image dispatcher
+        run: sudo docker compose build
+
+      - name: Jalankan (restart container render-gpu)
+        run: sudo docker compose up -d
+
+      - name: Cek kesehatan
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:47210/health >/dev/null; then
+              echo "dispatcher sehat di 127.0.0.1:47210"
+              exit 0
+            fi
+            sleep 3
+          done
+          sudo docker compose ps
+          sudo docker compose logs --tail 50
+          exit 1
+
+      - name: Bersihkan image lama
+        run: sudo docker image prune -f

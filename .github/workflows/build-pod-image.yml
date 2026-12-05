@@ -1,0 +1,74 @@
+name: build-pod-image
+
+# Image pod (±5–10 GB: model Whisper large-v3-turbo dibake ke image) TIDAK
+# dibangun di server imeijistudio — disk server sempit. Build di runner
+# GitHub (ubuntu-latest), push ke GHCR memakai GITHUB_TOKEN bawaan Actions.
+# Package diset PUBLIC supaya pod RunPod bisa pull tanpa kredensial.
+on:
+  push:
+    branches: [develop]
+    paths:
+      - "pod_image/**"
+      - ".github/workflows/build-pod-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-pod-image
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Ambil kode
+        uses: actions/checkout@v4
+
+      - name: Login GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build + push image pod
+        uses: docker/build-push-action@v6
+        with:
+          context: pod_image
+          file: pod_image/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/yogaad/render-gpu-worker:latest
+            ghcr.io/yogaad/render-gpu-worker:${{ github.sha }}
+
+      - name: Coba set package PUBLIC via API (best-effort)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # GITHUB_TOKEN umumnya TIDAK berwenang mengubah visibilitas package
+          # (perubahan visibilitas butuh hak admin atas package). Langkah ini
+          # best-effort; bila gagal, pakai langkah manual di ringkasan job
+          # (juga tertulis di docs/runner-setup.md bagian GHCR).
+          curl -sS -X PATCH \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/user/packages/container/render-gpu-worker \
+            -d '{"visibility":"public"}' || true
+
+      - name: Catatan visibilitas package
+        if: always()
+        run: |
+          {
+            echo "## Package GHCR"
+            echo "Image: \`ghcr.io/yogaad/render-gpu-worker:latest\`"
+            echo ""
+            echo "Bila package belum PUBLIC, set manual (sekali saja):"
+            echo "1. Buka https://github.com/users/yogaad/packages/container/render-gpu-worker/settings"
+            echo "2. Danger Zone -> Change visibility -> Public -> konfirmasi."
+            echo "Pod RunPod hanya bisa pull image PUBLIC tanpa kredensial."
+          } >> "$GITHUB_STEP_SUMMARY"
