@@ -22,6 +22,16 @@ RESULTS_DIR = Path(_env("RG_RESULTS_DIR", str(DATA_DIR / "results")))  # hasil d
 DB_PATH = Path(_env("RG_DB", str(DATA_DIR / "queue.db")))
 COST_LOG = Path(_env("RG_COST_LOG", str(HOME / "exort" / "render-log.jsonl")))
 
+# Volume data ytclip sebagaimana terlihat DI DALAM container dispatcher
+# (compose: /opt/ytclip-v2/data -> /ytclip-data, READ-ONLY). File bahan dari
+# volume ini disajikan LANGSUNG dari path aslinya via token streaming — tidak
+# pernah disalin ke folder job dan tidak pernah dihapus dispatcher
+# (keputusan mas 2026-12-06; lihat dispatcher/materials.py).
+YTCLIP_DATA_DIR = Path(_env("RG_YTCLIP_DATA_DIR", "/ytclip-data"))
+# Awalan path di host yang padanannya YTCLIP_DATA_DIR (pemanggil di luar
+# container bisa mengirim path host; dispatcher memetakannya sendiri).
+YTCLIP_HOST_PREFIX = _env("RG_YTCLIP_HOST_PREFIX", "/opt/ytclip-v2/data")
+
 # Backend RunPod: "rest" (asli) | "mock" (tes)
 RUNPOD_BACKEND = _env("RG_RUNPOD_BACKEND", "rest")
 # Executor pod: "ssh" (asli) | "mock" (tes)

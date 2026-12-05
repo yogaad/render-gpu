@@ -23,7 +23,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import config, db, service
+from . import config, db, materials, service
 
 app = FastAPI(title="render-gpu dispatcher")
 
@@ -53,8 +53,12 @@ def create_job(body: dict):
         raise HTTPException(400, "kind harus 'asr', 'proses', atau 'render'")
     material = body.get("material_path")
     params = body.get("params") or {}
-    if material and not Path(material).exists():
-        raise HTTPException(400, f"material_path tidak ada: {material}")
+    if material:
+        # Petakan path host volume ytclip -> path container; yang disimpan
+        # adalah path ASLI file (streaming langsung, tanpa penyalinan).
+        material = str(materials.to_container_path(material))
+        if not Path(material).exists():
+            raise HTTPException(400, f"material_path tidak ada: {material}")
     if not material and not params.get("source_url"):
         raise HTTPException(400, "wajib material_path atau params.source_url")
     jid = db.new_job(body.get("app", "unknown"), kind, params, material)
@@ -76,7 +80,8 @@ def download_file(token: str):
     rec = db.resolve_token(token)
     if not rec or rec["purpose"] != "download":
         raise HTTPException(404, "tautan tidak valid atau kedaluwarsa")
-    p = Path(rec["path"])
+    # Streaming LANGSUNG dari path asli file (volume ytclip read-only dsb).
+    p = materials.serve_path(rec["path"])
     if not p.exists():
         raise HTTPException(404, "file sudah tidak ada")
     return FileResponse(str(p), filename=p.name)

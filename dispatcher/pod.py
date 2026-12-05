@@ -8,7 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import config, runpod
+from . import config, materials, runpod
 
 WORKER_LOCAL = config.BASE_DIR / "pod_image" / "pod_worker.py"
 LD = ("export LD_LIBRARY_PATH=$(python3 -c \"import nvidia.cublas,os;"
@@ -102,27 +102,32 @@ class PodSession:
         remote_dir = f"/root/rg-jobs/{jid}"
         self.ssh(f"mkdir -p {remote_dir}/out", timeout=30)
 
-        materials = []
+        material_entries = []
         self.last_transfer = {"mode": config.TRANSFER_MODE}
         if job.get("material_path"):
-            name = Path(job["material_path"]).name
+            # Bahan disajikan dari PATH ASLINYA (volume ytclip read-only dsb) —
+            # token streaming langsung, TANPA menyalin ke folder job
+            # (keputusan mas 2026-12-06; lihat dispatcher/materials.py).
+            local = materials.serve_path(job["material_path"])
+            name = local.name
+            self.last_transfer["source"] = materials.classify(local)
+            self.last_transfer["material_mode"] = "direct"
             if config.TRANSFER_MODE == "http":
-                from . import db
-                token = db.create_token(jid, job["material_path"], "download")
-                # nginx memetakan /render-jobs/{token} -> /f/{token} di dispatcher (lihat diff di MD)
-                materials.append({"name": name, "url": f"{config.PUBLIC_BASE}/{token}"})
+                # nginx memetakan /render-jobs/{token} -> /f/{token} di dispatcher
+                url = materials.download_url(job)
+                material_entries.append({"name": name, "url": url})
             else:
-                size = Path(job["material_path"]).stat().st_size
+                size = local.stat().st_size
                 t0 = time.time()
-                self.scp_to(job["material_path"], f"{remote_dir}/{name}")
+                self.scp_to(str(local), f"{remote_dir}/{name}")
                 dt = max(time.time() - t0, 0.01)
                 self.last_transfer["up_MBps"] = round(size / 1e6 / dt, 2)
-                materials.append({"name": name, "path": f"{remote_dir}/{name}"})
+                material_entries.append({"name": name, "path": f"{remote_dir}/{name}"})
         for extra in params.get("extra_files", []):
             name = Path(extra).name
             self.scp_to(extra, f"{remote_dir}/{name}")
 
-        job_spec = {"id": jid, "kind": job["kind"], "params": params, "materials": materials}
+        job_spec = {"id": jid, "kind": job["kind"], "params": params, "materials": material_entries}
         spec_local = Path(config.JOBS_DIR) / f"{jid}-spec.json"
         spec_local.write_text(json.dumps(job_spec))
         self.scp_to(spec_local, f"{remote_dir}/job.json")

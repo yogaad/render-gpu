@@ -4,6 +4,7 @@ Keputusan lifecycle (mas, 2026-12-06): pod langsung diterminasi begitu antrean k
 tanpa masa idle. Satu pod memproses beberapa job berurutan selama antrean terisi.
 """
 import json
+import logging
 import shutil
 import subprocess
 import time
@@ -11,9 +12,11 @@ from pathlib import Path
 
 import httpx
 
-from . import config, db
+from . import config, db, materials
 from .pod import MockSession, PodError, PodSession
 from .runpod import make_client
+
+log = logging.getLogger("dispatcher.service")
 
 _client = None
 _session = None  # PodSession | MockSession | None
@@ -54,24 +57,42 @@ def _log_job(job, status, pod_seconds=0, cost=0.0, gpu=None, note=None, transfer
 
 
 def _cleanup_job_files(job):
-    """Tautan token selalu dicabut; file bahan di folder job dispatcher dihapus (alur resmi)."""
+    """Akhir job: token SELALU dicabut. File bahan hanya dihapus bila benar-benar
+    milik dispatcher — dan TIDAK PERNAH disalin selama job berjalan:
+
+    - bahan di volume ytclip (read-only) -> file asli TIDAK PERNAH dihapus;
+      yang berakhir hanya referensi path + token job (keputusan mas 2026-12-06);
+    - bahan milik dispatcher di JOBS_DIR (unduhan source_url / unggahan ASR)
+      -> dihapus beserta folder job-nya;
+    - path lokal lain di luar JOBS_DIR -> bukan milik dispatcher, dibiarkan.
+    """
     db.delete_job_tokens(job["id"])
     mp = job.get("material_path")
-    if mp:
-        p = Path(mp)
-        try:
-            if config.JOBS_DIR in p.parents or json.loads(job["params_json"] or "{}").get("cleanup_material"):
-                job_dir = p.parent if p.parent.name == job["id"] else None
-                if job_dir and job_dir.exists():
-                    shutil.rmtree(job_dir, ignore_errors=True)
-                elif p.exists():
-                    p.unlink()
-        except Exception:
-            pass
+    if not mp:
+        return
+    p = Path(mp)
+    if materials.is_ytclip_source(p):
+        log.info("job %s: bahan volume ytclip %s — referensi dicabut, "
+                 "file asli TIDAK dihapus", job["id"], p)
+        return
+    if not materials.dispatcher_may_delete(p):
+        return
+    try:
+        job_dir = p.parent if p.parent.name == job["id"] else None
+        if job_dir and job_dir.exists():
+            shutil.rmtree(job_dir, ignore_errors=True)
+        elif p.exists():
+            p.unlink()
+    except Exception:
+        pass
 
 
 def _prepare_material(job):
-    """Alur resmi: server mengunduh bahan ke folder job sementara SEBELUM pod dinyalakan."""
+    """Alur resmi: server MENGUNDUH bahan dari params.source_url ke folder job
+    sementara SEBELUM pod dinyalakan. Ini unduhan (byte datang dari jaringan),
+    bukan penyalinan file lokal — file lokal yang sudah ada (mis. di volume
+    ytclip) tidak pernah masuk fungsi ini dan disajikan langsung dari path
+    aslinya (lihat dispatcher/materials.py)."""
     params = json.loads(job["params_json"] or "{}")
     url = params.get("source_url")
     if job.get("material_path") or not url:
