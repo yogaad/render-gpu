@@ -20,7 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # yang hanya ada di PyAV 12-13; av>=14 menghapusnya dan worker crash di
 # decode_audio (terverifikasi 2026-12-06, av 19 vs av 13.1.0).
 RUN pip install --no-cache-dir \
-      "faster-whisper>=1.0,<2" "av==13.1.0" huggingface_hub nvidia-cublas-cu12 nvidia-cudnn-cu12 nvidia-cuda-runtime-cu12
+      "faster-whisper>=1.0,<2" "av==13.1.0" numpy huggingface_hub nvidia-cublas-cu12 nvidia-cudnn-cu12 nvidia-cuda-runtime-cu12
 
 # Model Whisper large-v3-turbo dibake ke image (±1,6 GB) — bukan unduh saat pod
 # jalan. Unduh memakai downloader faster-whisper sendiri. Cara lama

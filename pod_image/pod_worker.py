@@ -69,6 +69,24 @@ def fetch_materials(job, workdir):
     return local, stats
 
 
+def load_audio_ffmpeg(src):
+    """Decode audio jadi float32 array 16kHz mono PAKAI FFMPEG - bypass PyAV total.
+
+    Alternatif permanen (perintah mas 2026-12-06: retry 2x gagal = ganti cara):
+    faster-whisper.decode_audio memakai av.open(metadata_errors=) yang crash
+    di PyAV >=14. Dengan array, transcribe() tidak menyentuh PyAV sama sekali,
+    jadi versi av berapa pun di image tidak masalah.
+    """
+    import numpy as np
+    r = subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-i", str(src),
+         "-f", "f32le", "-ac", "1", "-ar", "16000", "-"],
+        capture_output=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"ffmpeg decode gagal: {r.stderr.decode()[-200:]}")
+    return np.frombuffer(r.stdout, dtype=np.float32).copy()
+
+
 def do_asr(job, workdir, outdir, materials):
     from faster_whisper import WhisperModel
 
@@ -76,7 +94,7 @@ def do_asr(job, workdir, outdir, materials):
     params = job.get("params", {})
     model = WhisperModel(MODEL_DIR, device="cuda", compute_type="float16")
     segments_iter, info = model.transcribe(
-        str(src),
+        load_audio_ffmpeg(src),
         language=params.get("language") or None,
         vad_filter=True,
         word_timestamps=True,
