@@ -76,6 +76,16 @@ PREVIEW_HEIGHT = 480
 
 
 def sh(cmd, **kw):
+    """Jalankan perintah: list = argv langsung (TANPA shell), str = shell.
+
+    Jalur render WAJIB argv: filtergraph memuat quote force_style
+    ('FontSize=..,PrimaryColour=..') yang termakan shell sehingga ffmpeg
+    membaca 'PrimaryColour' sebagai filter terpisah dan gagal
+    ("No such filter: 'PrimaryColour'", terbukti di pod 2026-12-06).
+    """
+    if isinstance(cmd, (list, tuple)):
+        return subprocess.run([str(c) for c in cmd],
+                              capture_output=True, text=True, **kw)
     return subprocess.run(cmd, shell=True, capture_output=True, text=True, **kw)
 
 
@@ -203,8 +213,9 @@ def do_render(job, workdir, outdir, materials):
         dur = end - start
         raw = workdir / f"raw-{i + 1:03d}.mp4"
         pad_start = max(0.0, start - 2.0)
-        r = sh(f"ffmpeg -v error -y -ss {pad_start} -i \"{src}\" "
-               f"-t {end - pad_start + 2.0} -c copy \"{raw}\"")
+        r = sh(["ffmpeg", "-v", "error", "-y", "-ss", str(pad_start),
+                "-i", str(src), "-t", str(end - pad_start + 2.0),
+                "-c", "copy", str(raw)])
         if r.returncode != 0:
             raise RuntimeError(f"ekstrak -c copy gagal untuk {name}: {r.stderr[-200:]}")
         vf = []
@@ -228,12 +239,16 @@ def do_render(job, workdir, outdir, materials):
                 vf.append(f"subtitles={srt_path}:force_style='FontSize=22,"
                           f"PrimaryColour=&HFFFFFF,OutlineColour=&H80000000,"
                           f"BorderStyle=1,Outline=2'")
-        vf_arg = f"-vf {','.join(vf)}" if vf else ""
-        base = (f"ffmpeg -v error -y -ss {start - pad_start} -i \"{raw}\" -t {dur} {vf_arg}")
-        r = sh(f"{base} -c:v h264_nvenc -preset p4 -b:v 6M -c:a aac \"{dest}\"")
+        base = ["ffmpeg", "-v", "error", "-y", "-ss", str(start - pad_start),
+                "-i", str(raw), "-t", str(dur)]
+        if vf:
+            base += ["-vf", ",".join(vf)]
+        r = sh(base + ["-c:v", "h264_nvenc", "-preset", "p4", "-b:v", "6M",
+                       "-c:a", "aac", str(dest)])
         nvenc = r.returncode == 0 and dest.exists()
         if not nvenc:
-            r = sh(f"{base} -c:v libx264 -preset medium -crf 20 -c:a aac \"{dest}\"")
+            r = sh(base + ["-c:v", "libx264", "-preset", "medium", "-crf", "20",
+                           "-c:a", "aac", str(dest)])
             if r.returncode != 0:
                 raise RuntimeError(f"ffmpeg gagal untuk {name}: {r.stderr[-200:]}")
         raw.unlink(missing_ok=True)

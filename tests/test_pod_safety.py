@@ -130,6 +130,7 @@ def test_pod_worker_new_job_model(tmp_path, monkeypatch):
     assert pw.PREVIEW_MAX_VIDEO_KBPS == 500 and pw.PREVIEW_AUDIO_KBPS == 64
 
     cmds = []
+    argv_calls = []
 
     class R:
         returncode = 0
@@ -137,6 +138,14 @@ def test_pod_worker_new_job_model(tmp_path, monkeypatch):
         stdout = ""
 
     def fake_sh(cmd, **kw):
+        if isinstance(cmd, (list, tuple)):
+            # Jalur argv (tanpa shell): elemen terakhir = file keluaran.
+            argv_calls.append([str(c) for c in cmd])
+            cmds.append(" ".join(str(c) for c in cmd))
+            out = Path(cmd[-1])
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"fake")
+            return R()
         cmds.append(cmd)
         quoted = re.findall(r'"([^"]+)"', cmd)
         if quoted:
@@ -158,3 +167,9 @@ def test_pod_worker_new_job_model(tmp_path, monkeypatch):
     assert "crop=200:356:40:10" in joined, \
         "crop wajib memakai koordinat dari server (w:h:x:y), bukan deteksi di pod"
     assert "subtitles=" in joined, "irisan SRT per klip wajib dibakar"
+    # Regresi 2026-12-06: ffmpeg render WAJIB argv (tanpa shell) — lewat
+    # shell, quote force_style termakan dan ffmpeg gagal
+    # "No such filter: 'PrimaryColour'".
+    vf_argv = [c for call in argv_calls for c in call if "subtitles=" in c]
+    assert vf_argv and any("force_style='FontSize=" in c for c in vf_argv), \
+        "filtergraph subtitle harus utuh (dengan quote force_style) dalam argv"
