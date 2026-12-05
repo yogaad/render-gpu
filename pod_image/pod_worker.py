@@ -163,7 +163,16 @@ def do_render(job, workdir, outdir, materials):
         if r.returncode != 0:
             raise RuntimeError(f"ekstrak -c copy gagal untuk {name}: {r.stderr[-200:]}")
         vf = []
-        if clip.get("crop", "center") == "center":
+        crop = clip.get("crop", "center")
+        if isinstance(crop, dict):
+            # Koordinat crop dari server (skema mas 2026-12-06): deteksi wajah
+            # YuNet + smoothing jalan di SERVER atas preview 480p; koordinat
+            # diskalakan ke resolusi bahan HQ dan dikirim sebagai params.
+            # Pod TIDAK menjalankan deteksi wajah — hanya mengikuti koordinat.
+            cw, chh = int(crop["w"]), int(crop["h"])
+            cx, cy = int(crop["x"]), int(crop["y"])
+            vf.append(f"crop={cw}:{chh}:{cx}:{cy},scale=1080:1920")
+        elif crop == "center":
             vf.append("crop=ih*9/16:ih,scale=1080:1920")
         if clip.get("subtitles", True) and segments:
             srt_path = workdir / f"clip-{i + 1:03d}.srt"
