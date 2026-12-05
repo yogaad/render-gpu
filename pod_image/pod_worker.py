@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """Worker di dalam pod RunPod. Tanpa dependensi ke kode dispatcher.
 
-Baca job.json {id, kind, params, materials:[{name, path|url}]}, kerjakan, tulis out/result.json.
-- asr    : faster-whisper large-v3-turbo, vad_filter=True (WAJIB — tanpa VAD ada halusinasi
-           intro), word_timestamps=True (timestamp kata ASLI, bukan bagi-rata).
-- proses : PARALEL di pod: Whisper turbo (audio dari video) + preview 480p NVENC
-           (-hwaccel cuda). Transkrip + preview dikembalikan.
-- render : per momen: ekstrak -c copy (padding ±2 dtk) -> trim -> crop 9:16 ->
-           burn-in subtitle (diiris dari transkrip, waktu digeser) -> h264_nvenc;
-           NVENC gagal -> libx264 dan dicatat di hasil.
+Baca job.json {id, kind, params, materials:[{name, path|url}], upload_url?},
+kerjakan, tulis out/result.json, lalu (bila ada upload_url) unggah seluruh
+out/ lewat uploader.py — SATU proses, chunk + resume, timeout eksplisit.
+
+Model job resmi (mas, 2026-12-06 — job "proses" RESMI MATI):
+- asr    : bahan = file AUDIO saja (server mengunduh bestaudio). Pod hanya
+           menjalankan faster-whisper large-v3-turbo, vad_filter=True (WAJIB
+           — tanpa VAD ada halusinasi intro), word_timestamps=True (timestamp
+           kata ASLI, bukan bagi-rata). Preview BUKAN urusan pod.
+- render : bahan = potongan HQ pendek (yt-dlp --download-sections di server).
+           Per momen: trim -> crop 9:16 memakai KOORDINAT yang sudah dihitung
+           server (YuNet+smoothing dari video 480p, diskalakan ke resolusi
+           potongan) -> burn-in subtitle (irisan SRT dari server / diiris dari
+           transkrip) -> h264_nvenc; NVENC gagal -> libx264, dicatat di hasil.
+           Pod TIDAK menjalankan deteksi wajah.
 """
 import argparse
 import json
@@ -19,13 +26,22 @@ from pathlib import Path
 
 MODEL_DIR = "/opt/models/whisper-large-v3-turbo"
 
+# ATURAN CADANGAN preview (mas, 2026-12-06): preview saat ini BUKAN urusan
+# pod — server mengunduh video 480p langsung sebagai preview, tanpa encode.
+# Konstanta ini hanya berlaku BILA suatu saat preview dibuat di pod lagi:
+# bitrate video MAKS 500 kbps, audio 64 kbps mono, tinggi 480.
+PREVIEW_MAX_VIDEO_KBPS = 500
+PREVIEW_AUDIO_KBPS = 64
+PREVIEW_HEIGHT = 480
+
 
 def sh(cmd, **kw):
     return subprocess.run(cmd, shell=True, capture_output=True, text=True, **kw)
 
 
 def fetch_materials(job, workdir):
-    """Unduh bahan lewat tautan HTTP bila ada URL; ukur kecepatan tarik (MB/s)
+    """Unduh bahan lewat tautan HTTP bila ada URL — streaming per potongan
+    1 MB dengan timeout soket eksplisit 300 dtk; ukur kecepatan tarik (MB/s)
     untuk log dispatcher (kriteria mas: HTTP >= 15 MB/s stabil)."""
     import time
     local = {}
@@ -34,7 +50,15 @@ def fetch_materials(job, workdir):
         dest = workdir / m["name"]
         if m.get("url"):
             t0 = time.time()
-            urllib.request.urlretrieve(m["url"], dest)
+            req = urllib.request.Request(
+                m["url"], headers={"User-Agent": "render-gpu-pod"})
+            with urllib.request.urlopen(req, timeout=300) as resp, \
+                    open(dest, "wb") as f:
+                while True:
+                    chunk = resp.read(1 << 20)
+                    if not chunk:
+                        break
+                    f.write(chunk)
             dt = max(time.time() - t0, 0.01)
             stats = {"mode": "http",
                      "down_MBps": round(dest.stat().st_size / 1e6 / dt, 2),
@@ -84,43 +108,6 @@ def do_asr(job, workdir, outdir, materials):
     return {"ok": True, "kind": "asr", "transcript": transcript}
 
 
-def do_proses(job, workdir, outdir, materials):
-    """Job 'proses': Whisper + preview 480p NVENC berjalan PARALEL di pod."""
-    import threading
-
-    src = next(iter(materials.values()))
-    holder = {}
-
-    def _whisper():
-        try:
-            holder["asr"] = do_asr(job, workdir, outdir, materials)
-        except Exception as e:  # diteruskan setelah thread preview selesai
-            holder["asr_error"] = e
-
-    t = threading.Thread(target=_whisper)
-    t.start()
-    # Batas bitrate preview (aturan mas 2026-12-06): video MAKS 500 kbps +
-    # audio 64 kbps mono — cukup untuk editor; preview 41,8 mnt ≈ 175 MB.
-    # (Sebelumnya tak terkendali: preview tes pertama 819 MB, unggah balik >9 mnt.)
-    preview = outdir / "preview.mp4"
-    r = sh(f"ffmpeg -v error -y -hwaccel cuda -i \"{src}\" -vf scale=-2:480 "
-           f"-c:v h264_nvenc -preset p4 -b:v 500k -c:a aac -b:a 64k -ac 1 \"{preview}\"")
-    encoder = "h264_nvenc"
-    if r.returncode != 0 or not preview.exists():
-        encoder = "libx264"
-        r = sh(f"ffmpeg -v error -y -i \"{src}\" -vf scale=-2:480 "
-               f"-c:v libx264 -preset veryfast -b:v 500k -c:a aac -b:a 64k -ac 1 \"{preview}\"")
-        if r.returncode != 0:
-            raise RuntimeError(f"preview gagal: {r.stderr[-200:]}")
-    t.join()
-    if "asr_error" in holder:
-        raise holder["asr_error"]
-    return {"ok": True, "kind": "proses",
-            "transcript": holder["asr"]["transcript"],
-            "preview": {"file": "preview.mp4", "encoder": encoder,
-                        "bytes": preview.stat().st_size}}
-
-
 def _ts(t):
     h, rem = divmod(max(t, 0.0), 3600)
     m, s = divmod(rem, 60)
@@ -140,9 +127,9 @@ def _clip_srt(segments, start, end):
 
 
 def do_render(job, workdir, outdir, materials):
-    """Job 'render': pod BARU per job (diatur dispatcher). Per momen: ekstrak
-    -c copy dengan padding ±2 dtk -> trim presisi -> crop 9:16 -> burn-in
-    subtitle dari transkrip -> NVENC."""
+    """Job 'render': pod BARU per job (diatur dispatcher). Bahan = potongan HQ
+    pendek dari server. Per momen: ekstrak -c copy -> trim presisi -> crop
+    9:16 (koordinat dari server bila ada) -> burn-in subtitle -> NVENC."""
     params = job.get("params", {})
     src = next(iter(materials.values()))
     transcript = params.get("transcript") or {}
@@ -163,23 +150,26 @@ def do_render(job, workdir, outdir, materials):
         if r.returncode != 0:
             raise RuntimeError(f"ekstrak -c copy gagal untuk {name}: {r.stderr[-200:]}")
         vf = []
-        crop = clip.get("crop", "center")
-        if isinstance(crop, dict):
-            # Koordinat crop dari server (skema mas 2026-12-06): deteksi wajah
-            # YuNet + smoothing jalan di SERVER atas preview 480p; koordinat
-            # diskalakan ke resolusi bahan HQ dan dikirim sebagai params.
-            # Pod TIDAK menjalankan deteksi wajah — hanya mengikuti koordinat.
-            cw, chh = int(crop["w"]), int(crop["h"])
-            cx, cy = int(crop["x"]), int(crop["y"])
-            vf.append(f"crop={cw}:{chh}:{cx}:{cy},scale=1080:1920")
-        elif crop == "center":
+        crop = clip.get("crop")
+        if isinstance(crop, dict) and {"x", "y", "w", "h"} <= set(crop):
+            # Koordinat crop SUDAH dihitung server (YuNet + smoothing dari
+            # video 480p, diskalakan ke resolusi potongan HQ ini). Pod TIDAK
+            # menjalankan deteksi wajah — hanya memotong sesuai koordinat.
+            vf.append(f"crop={int(crop['w'])}:{int(crop['h'])}:"
+                      f"{int(crop['x'])}:{int(crop['y'])},scale=1080:1920")
+        elif clip.get("crop", "center") == "center":
             vf.append("crop=ih*9/16:ih,scale=1080:1920")
-        if clip.get("subtitles", True) and segments:
-            srt_path = workdir / f"clip-{i + 1:03d}.srt"
-            srt_path.write_text(_clip_srt(segments, start, end))
-            vf.append(f"subtitles={srt_path}:force_style='FontSize=22,"
-                      f"PrimaryColour=&HFFFFFF,OutlineColour=&H80000000,"
-                      f"BorderStyle=1,Outline=2'")
+        if clip.get("subtitles", True):
+            # Irisan SRT dari server (clip['srt']) didahulukan; cadangan:
+            # iris sendiri dari segmen transkrip utuh.
+            srt_text = clip.get("srt") or (
+                _clip_srt(segments, start, end) if segments else "")
+            if srt_text:
+                srt_path = workdir / f"clip-{i + 1:03d}.srt"
+                srt_path.write_text(srt_text)
+                vf.append(f"subtitles={srt_path}:force_style='FontSize=22,"
+                          f"PrimaryColour=&HFFFFFF,OutlineColour=&H80000000,"
+                          f"BorderStyle=1,Outline=2'")
         vf_arg = f"-vf {','.join(vf)}" if vf else ""
         base = (f"ffmpeg -v error -y -ss {start - pad_start} -i \"{raw}\" -t {dur} {vf_arg}")
         r = sh(f"{base} -c:v h264_nvenc -preset p4 -b:v 6M -c:a aac \"{dest}\"")
@@ -206,15 +196,21 @@ def main():
     materials, transfer_stats = fetch_materials(job, workdir)
     if job["kind"] == "asr":
         result = do_asr(job, workdir, outdir, materials)
-    elif job["kind"] == "proses":
-        result = do_proses(job, workdir, outdir, materials)
     elif job["kind"] == "render":
         result = do_render(job, workdir, outdir, materials)
     else:
-        raise ValueError(f"kind tidak dikenal: {job['kind']}")
+        raise ValueError(f"kind tidak dikenal / sudah pensiun: {job['kind']}")
     if transfer_stats:
         result["_transfer"] = transfer_stats
     (outdir / "result.json").write_text(json.dumps(result, ensure_ascii=False))
+    if job.get("upload_url"):
+        # Hasil balik: SATU uploader per job, chunk + resume (uploader.py).
+        # Statistik unggah ditulis sebagai file terpisah lalu diunggah juga
+        # (file yang sudah lengkap dilewati server secara idempoten).
+        import uploader
+        stats = uploader.upload_dir(job["upload_url"], outdir, job["id"])
+        (outdir / "upload_stats.json").write_text(json.dumps(stats))
+        uploader.upload_dir(job["upload_url"], outdir, job["id"])
     print("OK", job["kind"])
 
 

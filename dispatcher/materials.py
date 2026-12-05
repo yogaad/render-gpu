@@ -104,6 +104,19 @@ def try_hardlink(src, dest_dir):
         return src, "direct"
 
 
+def to_host_path(path):
+    """Petakan path container -> path host (untuk X-Accel-Redirect: nginx
+    berjalan di host dan mengirim file dari path HOST-nya — tetap path asli
+    file yang sama, tanpa penyalinan). None bila path tidak terpetakan
+    (pemanggil jatuh kembali ke streaming Python)."""
+    p = to_container_path(path)
+    for c_prefix, h_prefix in config.HOST_PATH_MAP:
+        c = Path(c_prefix)
+        if p == c or c in p.parents:
+            return str(Path(h_prefix) / p.relative_to(c))
+    return None
+
+
 def dispatcher_may_delete(path):
     """True HANYA untuk file milik dispatcher sendiri di JOBS_DIR (unduhan
     source_url / unggahan ASR / file spec). File di volume ytclip TIDAK

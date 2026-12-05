@@ -102,12 +102,18 @@ def _prepare_material(job):
     job_dir.mkdir(parents=True, exist_ok=True)
     try:
         if "youtube.com" in url or "youtu.be" in url:
-            # Model job resmi: pod menarik VIDEO penuh (job proses/render); untuk job
-            # asr via /jobs pun video utuh diunduh — Whisper di pod mengekstrak audio.
-            # -k: file sumber asli (termasuk audio terpisah) dipertahankan di folder job.
-            r = subprocess.run(["yt-dlp", "-k", "-f", "bv*+ba/b", "--merge-output-format", "mp4",
-                                "-o", str(job_dir / "source.%(ext)s"), url],
-                               capture_output=True, text=True, timeout=1800)
+            if job["kind"] == "asr":
+                # Model job resmi: pod HANYA menjalankan Whisper -> bahan cukup
+                # AUDIO saja (bestaudio). Video utuh TIDAK diunduh untuk ASR.
+                cmd = ["yt-dlp", "-f", "bestaudio/best",
+                       "-o", str(job_dir / "source.%(ext)s"), url]
+            else:
+                # Job render dari URL (alur cadangan): unduh video utuh ke folder
+                # job. Alur utama render menerima material_path potongan HQ yang
+                # sudah disiapkan server (yt-dlp --download-sections).
+                cmd = ["yt-dlp", "-k", "-f", "bv*+ba/b", "--merge-output-format", "mp4",
+                       "-o", str(job_dir / "source.%(ext)s"), url]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
             files = sorted(job_dir.glob("source.*"))
             if r.returncode != 0 or not files:
                 raise RuntimeError(f"yt-dlp gagal: {r.stderr[-200:]}")
@@ -131,11 +137,20 @@ def _prepare_material(job):
         return False
 
 
+def _job_budget_s(session):
+    """Batas waktu pod untuk SATU job (detik): yang lebih kecil antara pagu
+    biaya per job dan BATAS UMUR POD 15 menit (keputusan mas 2026-12-06).
+    Dispatcher men-terminate paksa pod yang melewati batas ini; watchdog di
+    dalam pod adalah lapis kedua untuk pod yatim."""
+    cost_budget = config.MAX_JOB_USD / max(session.rate, 0.01) * 3600
+    return min(cost_budget, float(config.POD_MAX_SECONDS))
+
+
 def _start_session(first_job, dedicated=False):
     """Nyalakan pod mengikuti kebijakan stok GPU mas (2026-12-06 03:06).
 
     Kandidat dicoba BERURUTAN (A5000 -> A4000 -> A4500 -> 4000 Ada -> 3090).
-    Job encode (proses/render) WAJIB lolos probe NVENC nyata di pod; host yang
+    Job encode (render) WAJIB lolos probe NVENC nyata di pod; host yang
     gagal probe diterminasi lalu kandidat berikutnya dicoba (maks 2 host/GPU).
     Job ASR murni tidak butuh probe. Total tunggu/retry stok dibatasi
     STOCK_BUDGET_SECONDS (10 menit, pod belum nyala = gratis); lewat itu
@@ -228,10 +243,16 @@ def _process(job):
         _cleanup_job_files(job)
         return
 
-    # Job render: pod BARU khusus (dedicated). Job asr/proses: sesi bersama selama
+    # Job render: pod BARU khusus (dedicated). Job asr: sesi bersama selama
     # antrean terisi; antrean kosong -> sesi diterminasi run_loop.
     dedicated = job["kind"] == "render"
     session = None
+    # Pagar umur sesi bersama: pod yang sudah melewati batas umur 15 menit
+    # diterminasi paksa dan diganti pod baru untuk job berikutnya.
+    if _session is not None and _session.elapsed_s >= config.POD_MAX_SECONDS:
+        log.info("sesi pod %s melewati batas umur %s dtk — terminasi paksa",
+                 _session.pod_id, config.POD_MAX_SECONDS)
+        _stop_session()
     if dedicated:
         if _session is not None:
             _stop_session()
@@ -257,7 +278,7 @@ def _process(job):
 
     db.update_job(job["id"], status="running", pod_id=session.pod_id, gpu=session.gpu)
     turn_start = session.elapsed_s
-    budget_s = config.MAX_JOB_USD / max(session.rate, 0.01) * 3600
+    budget_s = _job_budget_s(session)
     try:
         result = session.run_job(db.get_job(job["id"]), budget_s)
         pod_seconds = session.elapsed_s - turn_start

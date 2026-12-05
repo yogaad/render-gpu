@@ -55,7 +55,15 @@ class RestRunPod:
             "disk": config.CONTAINER_DISK_GB,
             "ports": ["22/tcp"],
             "startSsh": True,
-            "env": {"PUBLIC_KEY": pub},
+            # RUNPOD_API_KEY + RG_POD_MAX_SECONDS diteruskan KHUSUS sesi pod
+            # ini agar watchdog di dalam pod bisa men-DELETE pod-nya sendiri
+            # saat batas umur 15 menit tercapai (perintah mas 2026-12-06:
+            # pod yatim pun harus mati walau dispatcher crash). Pod id dibaca
+            # watchdog dari env RUNPOD_POD_ID yang disuntik RunPod secara
+            # native. Key tidak pernah ditulis ke log.
+            "env": {"PUBLIC_KEY": pub,
+                    "RUNPOD_API_KEY": self._key,
+                    "RG_POD_MAX_SECONDS": str(config.POD_MAX_SECONDS)},
         }
         data = self._req("POST", "/pods", json=body)
         pod = data.get("pod", data)

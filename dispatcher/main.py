@@ -2,7 +2,8 @@
 
 Endpoint:
 - GET  /health
-- POST /jobs                      -> antrean job asr|render (Tahap 2 / umum)
+- POST /jobs                      -> antrean job asr|render (model job resmi
+                                     mas 2026-12-06; kind "proses" sudah pensiun)
 - GET  /jobs/{id}                 -> status + hasil
 - POST /v1/audio/transcriptions   -> SINKRON, kompatibel OpenAI (Tahap 1, jalur ASR ytclip).
                                      Koneksi ditahan sampai job selesai (kontrak quas:
@@ -16,12 +17,13 @@ Endpoint:
 import asyncio
 import hashlib
 import json
+import os
 import threading
 import time
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import config, db, materials, service
 
@@ -49,8 +51,9 @@ def health():
 @app.post("/jobs", status_code=201)
 def create_job(body: dict):
     kind = body.get("kind")
-    if kind not in ("asr", "proses", "render"):
-        raise HTTPException(400, "kind harus 'asr', 'proses', atau 'render'")
+    if kind not in ("asr", "render"):
+        raise HTTPException(400, "kind harus 'asr' atau 'render' "
+                                 "(job 'proses' sudah pensiun per model job resmi)")
     material = body.get("material_path")
     params = body.get("params") or {}
     if material:
@@ -76,14 +79,38 @@ def get_job(job_id: str):
 # ---------------- endpoint file sementara (untuk pod) ----------------
 
 @app.get("/f/{token}")
-def download_file(token: str):
+def download_file(token: str, request: Request):
     rec = db.resolve_token(token)
-    if not rec or rec["purpose"] != "download":
+    if not rec:
+        raise HTTPException(404, "tautan tidak valid atau kedaluwarsa")
+    if rec["purpose"] == "upload":
+        # Kueri offset untuk unggahan RESUME dari pod: berapa byte yang sudah
+        # diterima server untuk file `name` di token unggah ini.
+        name = Path(request.query_params.get("name", "")).name
+        if not name:
+            raise HTTPException(400, "parameter name wajib untuk token unggah")
+        dest = Path(rec["path"])
+        final, part = dest / name, dest / (name + ".part")
+        if final.exists():
+            return {"name": name, "offset": final.stat().st_size, "complete": True}
+        return {"name": name,
+                "offset": part.stat().st_size if part.exists() else 0,
+                "complete": False}
+    if rec["purpose"] != "download":
         raise HTTPException(404, "tautan tidak valid atau kedaluwarsa")
     # Streaming LANGSUNG dari path asli file (volume ytclip read-only dsb).
     p = materials.serve_path(rec["path"])
     if not p.exists():
         raise HTTPException(404, "file sudah tidak ada")
+    if config.DOWNLOAD_MODE == "xaccel":
+        # Dispatcher hanya memeriksa token; NGINX yang mengirim file dari
+        # disk (sendfile) lewat lokasi internal — lihat diff nginx di MD.
+        host = materials.to_host_path(p)
+        if host is not None:
+            return Response(
+                content=b"", media_type="application/octet-stream",
+                headers={"X-Accel-Redirect": f"{config.XACCEL_PREFIX}{host}",
+                         "Content-Disposition": f'attachment; filename="{p.name}"'})
     return FileResponse(str(p), filename=p.name)
 
 
@@ -94,6 +121,35 @@ async def upload_file(token: str, request: Request):
         raise HTTPException(404, "tautan tidak valid atau kedaluwarsa")
     data = await request.body()
     dest = Path(rec["path"])
+    if dest.is_dir() or request.headers.get("x-file-name"):
+        # Protokol unggah CHUNK + RESUME (satu uploader per job dari pod):
+        # body adalah potongan pada X-Chunk-Offset; server hanya menerima
+        # potongan yang offset-nya persis melanjutkan byte yang sudah ada,
+        # jadi percobaan ulang MELANJUTKAN, tidak mengulang dari nol.
+        name = Path(request.headers.get("x-file-name", "")).name
+        if not name:
+            raise HTTPException(400, "header X-File-Name wajib")
+        try:
+            offset = int(request.headers.get("x-chunk-offset", ""))
+            total = int(request.headers.get("x-file-size", ""))
+        except ValueError:
+            raise HTTPException(400, "header X-Chunk-Offset/X-File-Size tidak valid")
+        dest.mkdir(parents=True, exist_ok=True)
+        final, part = dest / name, dest / (name + ".part")
+        if final.exists() and final.stat().st_size == total:
+            return {"ok": True, "complete": True, "offset": total, "bytes": total}
+        cur = part.stat().st_size if part.exists() else 0
+        if offset != cur:
+            return JSONResponse(status_code=409,
+                                content={"ok": False, "complete": False, "offset": cur})
+        with open(part, "ab") as f:
+            f.write(data)
+        new = cur + len(data)
+        if new >= total:
+            os.replace(part, final)
+            return {"ok": True, "complete": True, "offset": new, "bytes": new}
+        return {"ok": True, "complete": False, "offset": new}
+    # Token unggah file tunggal (alur lama): tulis utuh, token sekali pakai.
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(data)
     db.delete_token(token)

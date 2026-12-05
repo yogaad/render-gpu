@@ -9,7 +9,7 @@ Yang dibuktikan:
    path asli, BUKAN copy; folder job tidak bertambah besar.
 3. Hardlink berhasil (satu filesystem) -> inode sama; menghapus link tidak
    menyentuh file asli.
-4. Di semua jalur job (asr/proses/render) tidak ada fungsi penyalinan file
+4. Di semua jalur job (asr/render) tidak ada fungsi penyalinan file
    bahan yang terpanggil: shutil.copy* dipasang jebakan yang meledak bila
    tersentuh, dan snapshot folder job dibandingkan sebelum/sesudah.
 """
@@ -89,7 +89,7 @@ def test_ytclip_job_flow_keeps_source_all_kinds(ytclip_dir):
     src.write_bytes(PAYLOAD)
     before = _jobs_snapshot()
     with TestClient(app) as c:
-        for kind in ("asr", "proses", "render"):
+        for kind in ("asr", "render"):
             r = c.post("/jobs", json={"app": "ytclip", "kind": kind,
                                       "material_path": str(src),
                                       "params": {"language": "id"}})
@@ -124,7 +124,7 @@ def test_host_path_translated_to_container_path(ytclip_dir):
     assert materials.classify(host_path) == "ytclip"
     assert materials.dispatcher_may_delete(host_path) is False
     with TestClient(app) as c:
-        r = c.post("/jobs", json={"app": "ytclip", "kind": "proses",
+        r = c.post("/jobs", json={"app": "ytclip", "kind": "render",
                                   "material_path": host_path,
                                   "params": {"language": "id"}})
         assert r.status_code == 201

@@ -96,19 +96,17 @@ def test_file_token_expiry(tmp_path):
         assert c.get(f"/f/{token}").status_code == 404  # kedaluwarsa -> ditolak
 
 
-def test_job_proses_flow(tmp_path):
-    """Model job resmi mas: 'proses' = Whisper + preview 480p dari video penuh."""
+def test_job_proses_retired(tmp_path):
+    """Model job resmi mas (2026-12-06): job 'proses' RESMI MATI -> ditolak 400.
+    Yang berlaku: 'asr' (bahan audio saja) dan 'render' (potongan HQ +
+    koordinat crop dari server)."""
     material = tmp_path / "source.mp4"
     material.write_bytes(b"video-mock")
     with TestClient(app) as c:
         r = c.post("/jobs", json={"app": "ytclip", "kind": "proses",
                                   "material_path": str(material),
                                   "params": {"language": "id"}})
-        assert r.status_code == 201
-        job = _wait_done(c, r.json()["id"])
-        assert job["status"] == "done"
-        assert job["result"]["transcript"]["words"]
-        assert job["result"]["preview"]["file"] == "preview.mp4"
+        assert r.status_code == 400
 
 
 def test_gpu_candidate_order():
@@ -118,7 +116,7 @@ def test_gpu_candidate_order():
     assert ids == ["NVIDIA RTX A5000", "NVIDIA RTX A4000", "NVIDIA RTX A4500",
                    "NVIDIA RTX 4000 Ada Generation", "NVIDIA GeForce RTX 3090"]
     assert config.STOCK_BUDGET_SECONDS == 600
-    assert config.ENCODE_KINDS == ("proses", "render")
+    assert config.ENCODE_KINDS == ("render",)  # 'proses' pensiun; ASR tak butuh NVENC
 
 
 def test_cost_log_written():

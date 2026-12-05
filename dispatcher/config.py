@@ -47,7 +47,7 @@ POD_NAME_PREFIX = "render-gpu"
 CONTAINER_DISK_GB = int(_env("RG_CONTAINER_DISK_GB", "20"))
 
 # Kebijakan stok GPU (mas, 2026-12-06 03:06): kandidat dicoba BERURUTAN bila stok
-# kosong. Job encode (proses/render) wajib lolos probe NVENC di pod; job ASR murni
+# kosong. Job encode (render) wajib lolos probe NVENC di pod; job ASR murni
 # tidak. Menunggu stok gratis (pod belum nyala) tapi total tunggu/retry dibatasi
 # STOCK_BUDGET_SECONDS, lalu job jatuh ke fallback. Tarif = Community teramati
 # 2026-12-06; tarif aktual dari respons API (costPerHr) menimpa nilai ini bila ada.
@@ -60,11 +60,43 @@ GPU_CANDIDATES = [
 ]
 GPU_PRIMARY = GPU_CANDIDATES[0][0]
 GPU_PRIMARY_RATE = GPU_CANDIDATES[0][1]
-ENCODE_KINDS = ("proses", "render")
+# Model job resmi (mas, 2026-12-06): hanya "asr" (bahan AUDIO saja, pod hanya
+# Whisper) dan "render" (potongan HQ + koordinat crop dari server, pod hanya
+# trim/crop/subtitle/NVENC). Job "proses" (pod tarik video penuh + preview)
+# RESMI MATI. Encode (NVENC) hanya dibutuhkan job render.
+ENCODE_KINDS = ("render",)
 STOCK_BUDGET_SECONDS = int(_env("RG_STOCK_BUDGET_SECONDS", "600"))  # maks 10 menit
 
 MAX_JOB_USD = float(_env("RG_MAX_JOB_USD", "0.50"))
 MAX_DAY_USD = float(_env("RG_MAX_DAY_USD", "1.00"))
+
+# BATAS UMUR POD per job: 15 menit (keputusan mas 2026-12-06). Dua lapis:
+# (a) dispatcher membatasi budget job ke nilai ini dan men-terminate paksa pod
+#     yang melewatinya; (b) watchdog DI DALAM pod men-DELETE pod-nya sendiri
+#     lewat API RunPod saat batas tercapai (pod yatim pun mati walau
+#     dispatcher crash). Nilai yang sama diteruskan ke pod sebagai env
+#     RG_POD_MAX_SECONDS saat pod dibuat.
+POD_MAX_SECONDS = int(_env("RG_POD_MAX_SECONDS", "900"))
+
+# Mode penyajian unduhan /f/{token}:
+# - "python" (bawaan): FileResponse uvicorn men-streaming dari path asli.
+# - "xaccel": dispatcher hanya memeriksa token lalu membalas header
+#   X-Accel-Redirect; NGINX yang mengirim file dari disk (sendfile) — jauh
+#   lebih cepat (investigasi 2026-12-06: jalur Python hanya ±2,76 MB/s).
+#   Mode ini butuh blok `location /__rg_internal/` di nginx (diff terpisah,
+#   menunggu persetujuan mas) — jangan aktifkan sebelum diff itu di-apply.
+DOWNLOAD_MODE = _env("RG_DOWNLOAD_MODE", "python")
+XACCEL_PREFIX = _env("RG_XACCEL_PREFIX", "/__rg_internal")
+# Peta awalan path container -> path host (untuk X-Accel-Redirect: nginx di
+# host harus menunjuk file di path HOST-nya). Format env: "cont=host,cont=host".
+_default_host_map = ("/ytclip-data=/opt/ytclip-v2/data,"
+                     "/app/data=/home/imeijistudio/render-gpu/data,"
+                     "/results=/home/imeijistudio/render-gpu/results")
+HOST_PATH_MAP = []
+for _pair in _env("RG_HOST_PATH_MAP", _default_host_map).split(","):
+    if "=" in _pair:
+        _c, _h = _pair.split("=", 1)
+        HOST_PATH_MAP.append((_c.strip(), _h.strip()))
 
 AIKEYS_BIN = str(HOME / ".local" / "bin" / "aikeys")
 AIKEYS_RUNPOD_NAME = _env("RG_AIKEYS_RUNPOD_NAME", "runio_api_key")

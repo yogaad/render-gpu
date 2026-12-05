@@ -11,6 +11,7 @@ from pathlib import Path
 from . import config, materials, runpod
 
 WORKER_LOCAL = config.BASE_DIR / "pod_image" / "pod_worker.py"
+UPLOADER_LOCAL = config.BASE_DIR / "pod_image" / "uploader.py"
 LD = ("export LD_LIBRARY_PATH=$(python3 -c \"import nvidia.cublas,os;"
       "print(os.path.join(os.path.dirname(nvidia.cublas.__file__),'lib'))\" 2>/dev/null):"
       "$(python3 -c \"import nvidia.cudnn,os;"
@@ -127,7 +128,16 @@ class PodSession:
             name = Path(extra).name
             self.scp_to(extra, f"{remote_dir}/{name}")
 
-        job_spec = {"id": jid, "kind": job["kind"], "params": params, "materials": material_entries}
+        result_dir = Path(config.RESULTS_DIR) / jid
+        result_dir.mkdir(parents=True, exist_ok=True)
+        job_spec = {"id": jid, "kind": job["kind"], "params": params,
+                    "materials": material_entries}
+        if config.TRANSFER_MODE == "http":
+            # Hasil balik diunggah WORKER sendiri lewat SATU token unggah ke
+            # direktori hasil job ini (uploader tunggal + resume di sisi pod).
+            from . import db
+            up_token = db.create_token(jid, str(result_dir), "upload")
+            job_spec["upload_url"] = f"{config.PUBLIC_BASE}/{up_token}"
         spec_local = Path(config.JOBS_DIR) / f"{jid}-spec.json"
         spec_local.write_text(json.dumps(job_spec))
         self.scp_to(spec_local, f"{remote_dir}/job.json")
@@ -137,6 +147,7 @@ class PodSession:
         probe = self.ssh(f"test -f {worker_path} && echo ada || echo tidak", timeout=30)
         if "ada" not in probe.stdout:
             self.scp_to(WORKER_LOCAL, "/root/pod_worker.py")
+            self.scp_to(UPLOADER_LOCAL, "/root/uploader.py")
             worker_path = "/root/pod_worker.py"
 
         run = (f"cd {remote_dir} && {LD} timeout {int(budget_s)} "
@@ -147,18 +158,33 @@ class PodSession:
             tail = self.ssh(f"tail -5 {remote_dir}/run.log", timeout=30, check=False).stdout
             raise PodError(f"worker pod gagal: {tail.strip()[-300:]}")
 
-        result_dir = Path(config.RESULTS_DIR) / jid
-        result_dir.mkdir(parents=True, exist_ok=True)
-        t0 = time.time()
-        self.scp_from(f"{remote_dir}/out/.", str(result_dir))
-        dt = max(time.time() - t0, 0.01)
-        total = sum(f.stat().st_size for f in result_dir.rglob("*") if f.is_file())
-        self.last_transfer["down_MBps"] = round(total / 1e6 / dt, 2)
-        self.ssh(f"rm -rf {remote_dir}", timeout=30, check=False)
         result_file = result_dir / "result.json"
+        if config.TRANSFER_MODE == "http":
+            # Worker sudah mengunggah semua hasil (termasuk result.json)
+            # sebelum prosesnya keluar; tunggu sebentar untuk keamanan.
+            deadline = time.time() + 180
+            while not result_file.exists() and time.time() < deadline:
+                time.sleep(2)
+            if not result_file.exists():
+                raise PodError("hasil HTTP tidak tiba: result.json tidak ditemukan")
+        else:
+            t0 = time.time()
+            self.scp_from(f"{remote_dir}/out/.", str(result_dir))
+            dt = max(time.time() - t0, 0.01)
+            total = sum(f.stat().st_size for f in result_dir.rglob("*") if f.is_file())
+            self.last_transfer["down_MBps"] = round(total / 1e6 / dt, 2)
+        self.ssh(f"rm -rf {remote_dir}", timeout=30, check=False)
         if not result_file.exists():
             raise PodError("result.json tidak ditemukan di hasil pod")
         result = json.loads(result_file.read_text())
+        stats_file = result_dir / "upload_stats.json"
+        if stats_file.exists():
+            try:
+                up = json.loads(stats_file.read_text())
+                if up.get("MBps"):
+                    self.last_transfer["down_MBps"] = up["MBps"]
+            except Exception:
+                pass
         result["_result_dir"] = str(result_dir)
         return result
 
@@ -176,6 +202,7 @@ class MockSession:
         self.started_at = time.time()
         self.nvenc = True
         self.last_transfer = {"mode": "mock"}
+        self.last_budget = None
 
     @property
     def elapsed_s(self):
@@ -185,6 +212,7 @@ class MockSession:
         return 0.0
 
     def run_job(self, job, budget_s):
+        self.last_budget = budget_s
         params = json.loads(job["params_json"] or "{}")
         transcript = {
             "text": "[mock] transkrip percobaan",
@@ -199,9 +227,6 @@ class MockSession:
         }
         if job["kind"] == "asr":
             return {"ok": True, "kind": "asr", "transcript": transcript}
-        if job["kind"] == "proses":
-            return {"ok": True, "kind": "proses", "transcript": transcript,
-                    "preview": {"file": "preview.mp4", "encoder": "h264_nvenc"}}
         return {"ok": True, "kind": "render",
                 "outputs": [{"file": "clip-001.mp4", "nvenc": True}]}
 

@@ -29,9 +29,9 @@ RUN python3 -c "from faster_whisper import download_model; download_model('large
 # saat build akan menggagalkan unduhan model di atas.
 ENV HF_HUB_OFFLINE=1
 
-COPY pod_worker.py /opt/worker/pod_worker.py
+COPY pod_worker.py uploader.py watchdog.sh /opt/worker/
 COPY entrypoint.sh /entrypoint.sh
-RUN mkdir -p /run/sshd /root/.ssh && chmod +x /entrypoint.sh
+RUN mkdir -p /run/sshd /root/.ssh && chmod +x /entrypoint.sh /opt/worker/watchdog.sh
 
 EXPOSE 22
 CMD ["/entrypoint.sh"]

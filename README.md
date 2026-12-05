@@ -10,14 +10,16 @@ kosong**. Dokumentasi lengkap: `~/exort/dispatcher-fase2.md` (di VM Exort).
 | Method | Path | Fungsi |
 |---|---|---|
 | GET | `/health` | status service + pengeluaran hari ini |
-| POST | `/jobs` | kirim job `{app, kind: asr\|proses\|render, material_path\|params.source_url, params}` |
+| POST | `/jobs` | kirim job `{app, kind: asr\|render, material_path\|params.source_url, params}` |
 | GET | `/jobs/{id}` | status + hasil job |
 | POST | `/v1/audio/transcriptions` | transkripsi **sinkron** kompatibel OpenAI (jalur ASR ytclip Tahap 1) |
 | GET/POST | `/f/{token}` | tautan file sementara untuk pod (token acak, 1 jam, per job) |
 
-Jenis job: `proses` = pod tarik video penuh via HTTP, Whisper + preview 480p NVENC
-paralel; `render` = pod BARU per job, klip momen (copy ±2 dtk -> trim/crop/subtitle/
-NVENC); `asr` = transkripsi saja (juga jalur endpoint sinkron di atas).
+Jenis job (model resmi mas 2026-12-06; `proses` sudah pensiun): `asr` = bahan
+file AUDIO saja, pod hanya Whisper (juga jalur endpoint sinkron di atas);
+`render` = pod BARU per job, bahan potongan HQ + koordinat crop dari server
+(trim -> crop -> subtitle -> NVENC; pod tidak deteksi wajah). Preview BUKAN
+urusan pod: server mengunduh video 480p langsung, tanpa encode.
 
 ## Jalan lokal (tes)
 
