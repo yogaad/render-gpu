@@ -12,10 +12,16 @@ from . import config, materials, runpod
 
 WORKER_LOCAL = config.BASE_DIR / "pod_image" / "pod_worker.py"
 UPLOADER_LOCAL = config.BASE_DIR / "pod_image" / "uploader.py"
-LD = ("export LD_LIBRARY_PATH=$(python3 -c \"import nvidia.cublas,os;"
-      "print(os.path.join(os.path.dirname(nvidia.cublas.__file__),'lib'))\" 2>/dev/null):"
-      "$(python3 -c \"import nvidia.cudnn,os;"
-      "print(os.path.join(os.path.dirname(nvidia.cudnn.__file__),'lib'))\" 2>/dev/null):$LD_LIBRARY_PATH;")
+# LD_LIBRARY_PATH untuk sesi SSH pod: kumpulkan SEMUA dir lib wheel nvidia
+# (site-packages/nvidia/*/lib) via glob sysconfig. JANGAN pakai
+# os.path.dirname(pkg.__file__): nvidia.cublas/cudnn adalah paket namespace
+# (__file__ = None) -> snippet lama menghasilkan path kosong dan worker
+# gagal 'libcublas.so.12 is not found' (terbukti 2026-12-06). pod_worker
+# juga mem-bootstrap pustaka ini sendiri; ini lapisan kedua.
+LD = ("export LD_LIBRARY_PATH=$(python3 -c \"import glob,os,sysconfig;"
+      "print(':'.join(sorted(glob.glob(os.path.join("
+      "sysconfig.get_paths()['purelib'],'nvidia','*','lib')))))\" 2>/dev/null)"
+      ":$LD_LIBRARY_PATH;")
 
 
 class PodError(RuntimeError):
