@@ -24,6 +24,46 @@ import sys
 import urllib.request
 from pathlib import Path
 
+
+def _gpu_lib_bootstrap():
+    """Muat pustaka CUDA dari wheel pip (nvidia-*-cu12) secara eksplisit.
+
+    Pustaka itu tinggal di site-packages/nvidia/*/lib — BUKAN path loader
+    sistem — dan sesi SSH tidak mewarisi LD_LIBRARY_PATH dari ENV image.
+    Snippet LD dispatcher pun tidak bisa diandalkan: ia memakai
+    os.path.dirname(nvidia.cublas.__file__), padahal nvidia.cublas adalah
+    paket namespace (__file__ = None) sehingga path yang dihasilkan kosong
+    dan ctranslate2 gagal dengan 'Library libcublas.so.12 is not found or
+    cannot be loaded' (terbukti di pod 2026-12-06 + reproduksi container).
+    Bootstrap ini membuat worker mandiri dari env pemanggil: daftarkan
+    semua dir lib nvidia ke LD_LIBRARY_PATH lalu CDLL RTLD_GLOBAL SONAME
+    kuncinya SEBELUM faster-whisper/ctranslate2 diimpor.
+    """
+    import ctypes
+    import glob
+    import os
+    import sysconfig
+
+    purelib = sysconfig.get_paths().get("purelib", "")
+    libdirs = sorted(glob.glob(os.path.join(purelib, "nvidia", "*", "lib")))
+    if not libdirs:
+        return
+    cur = os.environ.get("LD_LIBRARY_PATH", "")
+    os.environ["LD_LIBRARY_PATH"] = ":".join(libdirs + ([cur] if cur else []))
+    for name in ("libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12",
+                 "libcudnn.so.9"):
+        for d in libdirs:
+            p = os.path.join(d, name)
+            if os.path.exists(p):
+                try:
+                    ctypes.CDLL(p, mode=ctypes.RTLD_GLOBAL)
+                except OSError:
+                    pass
+                break
+
+
+_gpu_lib_bootstrap()
+
 MODEL_DIR = "/opt/models/whisper-large-v3-turbo"
 
 # ATURAN CADANGAN preview (mas, 2026-12-06): preview saat ini BUKAN urusan
