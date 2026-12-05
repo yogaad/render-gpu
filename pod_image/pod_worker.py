@@ -99,14 +99,17 @@ def do_proses(job, workdir, outdir, materials):
 
     t = threading.Thread(target=_whisper)
     t.start()
+    # Batas bitrate preview (aturan mas 2026-12-06): video MAKS 500 kbps +
+    # audio 64 kbps mono — cukup untuk editor; preview 41,8 mnt ≈ 175 MB.
+    # (Sebelumnya tak terkendali: preview tes pertama 819 MB, unggah balik >9 mnt.)
     preview = outdir / "preview.mp4"
     r = sh(f"ffmpeg -v error -y -hwaccel cuda -i \"{src}\" -vf scale=-2:480 "
-           f"-c:v h264_nvenc -preset p4 -b:v 1200k -c:a aac -b:a 96k \"{preview}\"")
+           f"-c:v h264_nvenc -preset p4 -b:v 500k -c:a aac -b:a 64k -ac 1 \"{preview}\"")
     encoder = "h264_nvenc"
     if r.returncode != 0 or not preview.exists():
         encoder = "libx264"
         r = sh(f"ffmpeg -v error -y -i \"{src}\" -vf scale=-2:480 "
-               f"-c:v libx264 -preset veryfast -crf 23 -c:a aac -b:a 96k \"{preview}\"")
+               f"-c:v libx264 -preset veryfast -b:v 500k -c:a aac -b:a 64k -ac 1 \"{preview}\"")
         if r.returncode != 0:
             raise RuntimeError(f"preview gagal: {r.stderr[-200:]}")
     t.join()
