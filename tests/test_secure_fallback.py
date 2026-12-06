@@ -167,7 +167,7 @@ class _HangSession:
         self.terminated_at = None
 
     def wait_ssh(self, timeout=None):
-        _HangSession.waits.append(timeout)
+        _HangSession.waits.append((getattr(self, "cloud", "COMMUNITY"), timeout))
         if getattr(self, "cloud", "COMMUNITY") == "SECURE":
             return
         raise Exception("pod tidak siap SSH dalam batas waktu")
@@ -197,5 +197,7 @@ def test_community_wait_ssh_capped_so_secure_is_reached(monkeypatch):
     s = service._start_session(job, hard_deadline=time.time() + 150)
     assert s.cloud == "SECURE"
     assert _HangSession.waits, "wait_ssh Community tidak pernah dipanggil"
+    comm_waits = [w for c, w in _HangSession.waits if c == "COMMUNITY"]
+    assert comm_waits, "tidak ada wait_ssh Community"
     assert all(w <= config.SECURE_COMMUNITY_SSH_CAP_SECONDS
-               for w in _HangSession.waits)
+               for w in comm_waits)
