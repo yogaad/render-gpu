@@ -692,9 +692,27 @@ def _start_prewarm_session():
                           f"dalam {config.PREWARM_STOCK_BUDGET_SECONDS} dtk; "
                           "tidak dihitung ke cap boot, tanpa cooldown")
             else:
+                # Biaya pod boot yang dibunuh batas keras (pola yang sama
+                # dengan _fallback_pod_start di jalur job): _start_session
+                # menempelkan pod_cost_usd/pod_lifetime_s pada pengecualian
+                # saat pod sempat hidup lalu gagal (mis. SSH tak siap).
+                # Tanpa ini biaya pod gagal-boot prewarm hilang dari ledger
+                # (celah yang sama dengan koreksi manual $0,0253 di jalur ASR).
+                pod_cost = float(getattr(e, "pod_cost_usd", 0.0) or 0.0)
+                pod_life = float(getattr(e, "pod_lifetime_s", 0.0) or 0.0)
+                fields = {}
+                if pod_cost > 0:
+                    fields = dict(cost_usd=pod_cost,
+                                  pod_lifetime_s=int(pod_life),
+                                  cost_source="rate_x_lifetime_est")
                 db.update_job(lid, status="failed", finished_at=time.time(),
                               stock_wait_s=getattr(e, "stock_wait_s", 0.0),
-                              error=f"boot prewarm gagal: {str(e)[:300]}")
+                              error=f"boot prewarm gagal: {str(e)[:300]}",
+                              **fields)
+                if pod_cost > 0:
+                    _log_job(db.get_job(lid), "failed",
+                             pod_seconds=int(pod_life), cost=pod_cost,
+                             note="prewarm_boot_failed")
         log.warning("boot prewarm gagal: %s", str(e)[:200])
         return
     s.is_prewarm = True
