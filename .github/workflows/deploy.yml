@@ -52,5 +52,5 @@ jobs:
       - name: Bersihkan cache build & image lama (selalu jalan)
         if: always()
         run: |
-          sudo docker builder prune -f --filter until=24h
+          sudo docker builder prune -f --max-used-space 1.5GB
           sudo docker image prune -f
