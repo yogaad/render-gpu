@@ -171,7 +171,59 @@ def _job_run_budget_s(session, turn_start):
     return max(0.0, min(remaining_cost, remaining_age))
 
 
-def _start_session(first_job, dedicated=False, stock_budget_s=None):
+class _HardDeadlineError(PodError):
+    """Batas keras render terlewati (mas 2026-12-06 13:33): pod yang sedang
+    boot sudah diterminasi terkonfirmasi di dalam _start_session; atribut
+    stock_wait_s / pod_cost_usd / pod_lifetime_s dibaca _fallback_pod_start
+    untuk dicatat ke ledger job."""
+
+
+# ---------------- registry host buruk (probe NVENC) ----------------
+# Perluasan jalur gagal-probe yang SUDAH ada di _start_session (pod gagal
+# probe diterminasi <60 dtk lalu kandidat berikutnya dicoba): host fisik
+# yang gagal kini DITANDAI persisten di kv dispatcher (kunci "bad_hosts",
+# JSON {kunci_host: {gpu, at, reason}}) dan perburuan berikutnya yang
+# mendarat di host tertandai langsung melewatinya TANPA probe ulang.
+_BAD_HOSTS_KV = "bad_hosts"
+
+
+def _bad_hosts():
+    try:
+        return json.loads(db.get_kv(_BAD_HOSTS_KV) or "{}")
+    except Exception:
+        return {}
+
+
+def _mark_bad_host(key, gpu, reason="probe NVENC gagal"):
+    if not key:
+        return
+    hosts = _bad_hosts()
+    hosts[key] = {"gpu": gpu, "at": time.time(), "reason": reason}
+    try:
+        db.set_kv(_BAD_HOSTS_KV, json.dumps(hosts))
+    except Exception:
+        pass
+    log.warning("host ditandai buruk: %s (%s, %s)", key, gpu, reason)
+
+
+def _host_key(session, pod_obj=None):
+    """Identitas host fisik satu pod: machineId dari objek pod API
+    didahulukan; cadangan = IP endpoint SSH LANGSUNG (host Community
+    ber-IP publik sendiri). Endpoint proxy ssh.runpod.io dipakai BERSAMA
+    semua pod -> TIDAK pernah jadi identitas. None = tak teridentifikasi
+    (penandaan dilewati; perilaku lama terminasi + coba lagi berlaku)."""
+    if pod_obj:
+        mid = pod_obj.get("machineId") or pod_obj.get("machine_id")
+        if mid:
+            return f"machine:{mid}"
+    ip = getattr(session, "ip", None)
+    if ip and ip != "ssh.runpod.io":
+        return f"ip:{ip}"
+    return None
+
+
+def _start_session(first_job, dedicated=False, stock_budget_s=None,
+                   hard_deadline=None):
     """Nyalakan pod mengikuti kebijakan stok GPU mas (2026-12-06 12:51).
 
     Kandidat per jenis job dari katalog runtime (config.candidates_for):
@@ -190,6 +242,12 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None):
     GPU_STOCK_EXHAUSTED dengan atribut stock_wait_s (detik berburu s/d
     keputusan fallback) -> job jatuh ke fallback "fallback: stok".
     Sesi yang berhasil membawa atribut stock_wait_s (s/d pod siap pakai).
+
+    hard_deadline (epoch; khusus job render, mas 2026-12-06 13:33): BATAS
+    KERAS total sejak job masuk (created_at + RENDER_STOCK_HARD_SECONDS).
+    Pod yang masih boot saat deadline lewat diterminasi terkonfirmasi dan
+    biayanya dibawa _HardDeadlineError; host gagal probe ditandai
+    persisten (kv bad_hosts) dan dilewati perburuan berikutnya.
     dedicated=True (job render): sesi TIDAK disimpan sebagai sesi bersama —
     pod baru khusus job itu, diterminasi pemanggil setelah job selesai.
     """
@@ -198,6 +256,36 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None):
     if stock_budget_s is None:
         stock_budget_s = config.STOCK_BUDGET_SECONDS
     hunt_start = time.time()
+    # State batas keras: biaya pod boot yang dibunuh deadline diakumulasi
+    # di sini lalu dibawa _HardDeadlineError ke ledger job.
+    job_created_at = first_job.get("created_at") or hunt_start
+    wasted = {"cost_usd": 0.0, "lifetime_s": 0.0}
+
+    def _deadline_hit():
+        return hard_deadline is not None and time.time() >= hard_deadline
+
+    def _raise_deadline(session=None):
+        if session is not None:
+            try:
+                session.terminate_and_confirm()
+            except Exception:
+                try:
+                    session.terminate()
+                except Exception:
+                    pass
+            life = session.lifetime_s()
+            wasted["lifetime_s"] += life
+            wasted["cost_usd"] += life / 3600.0 * session.rate
+        err = _HardDeadlineError(
+            f"GPU_STOCK_EXHAUSTED: batas keras render "
+            f"{config.RENDER_STOCK_HARD_SECONDS} dtk sejak job masuk "
+            f"terlewati (pod boot diterminasi; biaya "
+            f"${wasted['cost_usd']:.4f} tercatat)")
+        err.stock_wait_s = time.time() - job_created_at
+        err.pod_cost_usd = wasted["cost_usd"]
+        err.pod_lifetime_s = wasted["lifetime_s"]
+        raise err
+
     if config.EXECUTOR == "mock":
         s = MockSession(config.GPU_PRIMARY)
         s.stock_wait_s = 0.0
@@ -211,9 +299,13 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None):
         return time.time() - hunt_start
 
     while True:
+        if _deadline_hit():
+            _raise_deadline()
         for gpu, rate in config.candidates_for(first_job["kind"]):
             probe_fails = 0
             while probe_fails < 2:
+                if _deadline_hit():
+                    _raise_deadline()
                 if _hunt_elapsed() > stock_budget_s:
                     break  # batas tunggu stok: jangan MULAI upaya baru
                 pod_id = None
@@ -228,21 +320,52 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None):
                     # 15-menit bisa mengira pod sesi yang sedang start sebagai
                     # pod yatim dan men-terminasinya di tengah jalan.
                     db.set_kv("session_pod", pod_id)
+                    pod_obj = {}
                     try:  # tarif aktual dari API menimpa tarif tabel bila tersedia
-                        actual = client().get_pod(pod_id).get("costPerHr")
+                        pod_obj = client().get_pod(pod_id) or {}
+                        actual = pod_obj.get("costPerHr")
                         if actual:
                             s.rate = float(actual)
                     except Exception:
-                        pass
+                        pod_obj = {}
+                    hk = _host_key(s, pod_obj)
+                    if needs_encode and hk and hk in _bad_hosts():
+                        # Host tertandai buruk dari kegagalan probe
+                        # sebelumnya: jangan buang waktu boot + probe.
+                        s.terminate()
+                        attempts.append(
+                            f"{gpu}: host {hk} tertandai buruk - dilewati")
+                        probe_fails += 1
+                        continue
                     # SSH-wait adalah waktu BOOT pod yang sudah didapat,
-                    # bukan tunggu stok — tidak dipotong budget stok.
-                    s.wait_ssh(timeout=240)
+                    # bukan tunggu stok — tidak dipotong budget stok BIASA.
+                    # Batas KERAS render memotongnya: timeout SSH dibatasi
+                    # sisa waktu s/d deadline; lewat -> pod diterminasi.
+                    ssh_timeout = 240
+                    if hard_deadline is not None:
+                        ssh_timeout = max(1, int(hard_deadline - time.time()))
+                    try:
+                        s.wait_ssh(timeout=ssh_timeout)
+                    except Exception:
+                        if _deadline_hit():
+                            _raise_deadline(s)
+                        raise
+                    if _deadline_hit():
+                        _raise_deadline(s)
+                    hk = _host_key(s) or hk
+                    if needs_encode and hk and hk in _bad_hosts():
+                        s.terminate()
+                        attempts.append(
+                            f"{gpu}: host {hk} tertandai buruk - dilewati")
+                        probe_fails += 1
+                        continue
                     if config.POD_BOOTSTRAP:
                         s.bootstrap()
                     if needs_encode:
                         probe_t0 = time.time()
                         if not s.probe_nvenc():
                             s.terminate()
+                            _mark_bad_host(hk, gpu)
                             probe_elapsed = time.time() - probe_t0
                             # Keputusan mas 2026-12-06 10:15: pod gagal
                             # probe harus MATI <60 dtk sejak probe mulai;
@@ -257,11 +380,17 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None):
                                 f"(terminasi {probe_elapsed:.0f} dtk)")
                             probe_fails += 1
                             continue
+                    if _deadline_hit():
+                        # Pod BARU siap tapi terlambat: batas keras tetap
+                        # berlaku — terminasi + fallback, biaya tercatat.
+                        _raise_deadline(s)
                     s.stock_wait_s = _hunt_elapsed()
                     if not dedicated:
                         _session = s
                         db.set_kv("session_pod", pod_id)
                     return s
+                except _HardDeadlineError:
+                    raise
                 except Exception as e:
                     log.warning("start sesi gagal (%s): %s", gpu, str(e)[:200])
                     attempts.append(f"{gpu}: {str(e)[:120]}")
@@ -582,10 +711,20 @@ def _fallback_pod_start(job, e):
     else:
         note = "pod_start_failed"
         error = str(e)
+    # Biaya pod boot yang dibunuh batas keras render (mas 2026-12-06
+    # 13:33) TETAP dicatat ke job ini: cost_usd + pod_lifetime_s di baris
+    # job (ikut terhitung pagar harian) dan di log biaya.
+    pod_cost = float(getattr(e, "pod_cost_usd", 0.0) or 0.0)
+    pod_life = float(getattr(e, "pod_lifetime_s", 0.0) or 0.0)
+    fields = {}
+    if pod_cost > 0:
+        fields = dict(cost_usd=pod_cost, pod_lifetime_s=int(pod_life),
+                      cost_source="rate_x_lifetime_est")
     db.update_job(job["id"], status="fallback", error=error,
                   stock_wait_s=getattr(e, "stock_wait_s", 0.0),
-                  finished_at=time.time())
-    _log_job(db.get_job(job["id"]), "fallback", note=note)
+                  finished_at=time.time(), **fields)
+    _log_job(db.get_job(job["id"]), "fallback",
+             pod_seconds=int(pod_life), cost=pod_cost, note=note)
     _cleanup_job_files(job)
 
 
@@ -636,7 +775,10 @@ def _process(job):
                 _stop_session()
             _supersede_prewarm_req("kalah oleh job render yang boot pod khusus")
             try:
-                session = _start_session(job, dedicated=True)
+                session = _start_session(
+                    job, dedicated=True,
+                    hard_deadline=(job["created_at"]
+                                   + config.RENDER_STOCK_HARD_SECONDS))
             except PodError as e:
                 _fallback_pod_start(job, e)
                 return

@@ -22,11 +22,17 @@ katalog RunPod saat runtime (`dispatcher/catalog.py`), termurah dulu, harga
 Community <= $0,30/jam (harga tak terbaca = tipe disingkirkan):
 
 - `asr`: GPU Community APA PUN dengan VRAM >= 16 GB, TANPA syarat NVENC.
-- `render`: hanya model NVENC terverifikasi (A5000/A4000/A4500/RTX 4000 Ada)
+- `render`: hanya model NVENC terverifikasi (A5000/A4000/A4500/RTX 4000 Ada/
+  RTX 4080/RTX 4080 SUPER — 4080-an ditambahkan mas 2026-12-06 13:33)
   + probe NVENC wajib di pod; RTX 3090 tetap dilarang untuk render.
+  Host yang gagal probe DITANDAI persisten (kv `bad_hosts`) dan dilewati
+  perburuan berikutnya tanpa probe ulang.
 
 Batas tunggu stok 90 detik per job (`RG_STOCK_BUDGET_SECONDS`): lewat ->
 job `fallback` beralasan `fallback: stok` (render -> CPU, asr -> Groq).
+KHUSUS render ada BATAS KERAS 120 detik sejak job masuk
+(`RG_RENDER_STOCK_HARD_SECONDS`): pod yang masih boot saat batas lewat
+diterminasi dan biayanya tetap dicatat ke job.
 Pre-warm pengecualian: 300 detik (`RG_PREWARM_STOCK_BUDGET_SECONDS`), lewat
 -> batal-stok (tanpa cap boot, tanpa cooldown). Waktu tunggu stok tercatat
 per job di kolom `stock_wait_s` queue.db — query laporan: ~/exort/dispatcher-stok.md.

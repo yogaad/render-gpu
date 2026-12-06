@@ -120,13 +120,16 @@ def test_gpu_candidate_order():
     from dispatcher import config
     assert config.STOCK_BUDGET_SECONDS == 90
     assert config.PREWARM_STOCK_BUDGET_SECONDS == 300
+    assert config.RENDER_STOCK_HARD_SECONDS == 120  # batas keras render (13:33)
     assert config.MAX_GPU_PRICE_USD == 0.30
     assert config.MIN_ASR_VRAM_GB == 16
     assert config.ENCODE_KINDS == ("render",)  # 'proses' pensiun; ASR tak butuh NVENC
     enc = config.candidates_for("render")
     assert [g for g, _ in enc] == ["NVIDIA RTX A5000", "NVIDIA RTX A4000",
                                    "NVIDIA RTX A4500",
-                                   "NVIDIA RTX 4000 Ada Generation"]
+                                   "NVIDIA RTX 4000 Ada Generation",
+                                   "NVIDIA GeForce RTX 4080",
+                                   "NVIDIA GeForce RTX 4080 SUPER"]
     assert "NVIDIA GeForce RTX 3090" not in [g for g, _ in enc]
     asr = config.candidates_for("asr")
     rates = [r for _, r in asr]

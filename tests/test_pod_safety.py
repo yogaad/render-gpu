@@ -207,7 +207,7 @@ def _patch_real_path(monkeypatch, client):
 
 
 def test_render_session_never_tries_3090(monkeypatch):
-    """Stok kosong total: sesi render mencoba 4 kandidat encode, BUKAN 3090."""
+    """Stok kosong total: sesi render mencoba semua kandidat encode, BUKAN 3090."""
     client = _FakeClient(lambda gpu: None)  # None = stok kosong
     service = _patch_real_path(monkeypatch, client)
     from dispatcher import config
