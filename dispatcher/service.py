@@ -54,6 +54,7 @@ def _log_job(job, status, pod_seconds=0, cost=0.0, gpu=None, note=None, transfer
         "cost_source": job.get("cost_source"),
         # Waktu tunggu stok job ini (mas 2026-12-06 12:51).
         "stock_wait_s": job.get("stock_wait_s"),
+        "cloud": job.get("cloud"),
     }
     # Kecepatan transfer terukur WAJIB tercatat (keputusan mas): gabungan ukur sisi
     # dispatcher (scp) + sisi pod (tarik HTTP, dilaporkan worker di result._transfer).
@@ -367,6 +368,14 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
                     ssh_timeout = 240
                     if hard_deadline is not None:
                         ssh_timeout = max(1, int(hard_deadline - time.time()))
+                    if (config.SECURE_FALLBACK_ENABLED
+                            and cloud == "COMMUNITY"):
+                        # Pod Community menggantung tidak boleh membakar
+                        # seluruh jendela: Secure di ekor daftar harus
+                        # sempat dicoba sebelum batas keras (mas 15:05).
+                        ssh_timeout = min(
+                            ssh_timeout,
+                            config.SECURE_COMMUNITY_SSH_CAP_SECONDS)
                     try:
                         s.wait_ssh(timeout=ssh_timeout)
                     except Exception:
@@ -408,6 +417,8 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
                         # berlaku — terminasi + fallback, biaya tercatat.
                         _raise_deadline(s)
                     s.stock_wait_s = _hunt_elapsed()
+                    if job.get("id"):
+                        db.update_job(job["id"], cloud=cloud)
                     if cloud == "SECURE":
                         log.warning(
                             "sesi SECURE dipakai (fallback terakhir): "

@@ -153,3 +153,49 @@ def test_secure_never_tried_when_switch_off(monkeypatch):
     with pytest.raises(service.PodError):
         service._start_session(job)
     assert all(c == "COMMUNITY" for _, c in client.calls)
+
+
+class _HangSession:
+    """Sesi Community yang wait_ssh-nya selalu gagal (pod menggantung);
+    mencatat timeout yang diterimanya. Sesi Secure siap pakai."""
+    waits = []
+
+    def __init__(self, client, pod_id, gpu, rate):
+        self.client, self.pod_id, self.gpu, self.rate = client, pod_id, gpu, rate
+        self.started_at = time.time()
+        self.ip = "10.7.0.2"
+        self.terminated_at = None
+
+    def wait_ssh(self, timeout=None):
+        _HangSession.waits.append(timeout)
+        if getattr(self, "cloud", "COMMUNITY") == "SECURE":
+            return
+        raise Exception("pod tidak siap SSH dalam batas waktu")
+
+    def terminate(self):
+        self.terminated_at = time.time()
+
+    def lifetime_s(self):
+        return (self.terminated_at or time.time()) - self.started_at
+
+
+class _HangClient(_CommunityEmptyClient):
+    """Community: pod tercipta tapi menggantung; Secure: berhasil."""
+
+    def create_pod(self, name, gpu, cloud="COMMUNITY"):
+        self.calls.append((gpu, cloud))
+        return "pod-" + cloud.lower() + "-1"
+
+
+def test_community_wait_ssh_capped_so_secure_is_reached(monkeypatch):
+    monkeypatch.setattr(config, "SECURE_FALLBACK_ENABLED", True)
+    _HangSession.waits = []
+    client = _HangClient()
+    _patch(monkeypatch, client)
+    monkeypatch.setattr(service, "PodSession", _HangSession)
+    job = {"kind": "asr", "created_at": time.time()}
+    s = service._start_session(job, hard_deadline=time.time() + 150)
+    assert s.cloud == "SECURE"
+    assert _HangSession.waits, "wait_ssh Community tidak pernah dipanggil"
+    assert all(w <= config.SECURE_COMMUNITY_SSH_CAP_SECONDS
+               for w in _HangSession.waits)

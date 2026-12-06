@@ -77,7 +77,10 @@ with _lock:
                        ("stock_wait_s", "REAL DEFAULT 0"),
                        # Batch render 1 sesi pod (Rubick): id batch
                        # dari header x-batch-id / params.batch_id.
-                       ("batch_id", "TEXT")):
+                       ("batch_id", "TEXT"),
+                       # Cloud asal pod pemenang (mas 15:05): laporan
+                       # biaya membedakan Community vs Secure.
+                       ("cloud", "TEXT")):
         if _col not in _existing:
             _db.execute(f"ALTER TABLE jobs ADD COLUMN {_col} {_ddl}")
     _db.commit()
