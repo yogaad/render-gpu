@@ -143,16 +143,30 @@ RENDER_STOCK_HARD_SECONDS = int(_env("RG_RENDER_STOCK_HARD_SECONDS", "120"))
 # ke ledger job. Bawaan 60 = perintah mas: gagal harus dibalas < 60 dtk.
 ASR_STOCK_HARD_SECONDS = int(_env("RG_ASR_STOCK_HARD_SECONDS", "60"))
 
+# FALLBACK SECURE CLOUD (mas 2026-12-06 15:07 — pengecualian resmi atas
+# kebijakan Community-saja 12:51, HANYA sebagai jalan terakhir): bila SEMUA
+# kandidat Community gagal didapat, dispatcher boleh mencoba Secure Cloud
+# dengan jenis GPU yang sama/setara (ASR: VRAM >= MIN_ASR_VRAM_GB; render:
+# hanya model NVENC terverifikasi), harga Secure <= SECURE_MAX_PRICE_USD
+# ($0,50/jam). Cap biaya TIDAK berubah: $0,30/job & $0,50/hari dari umur
+# penuh pod. Saklar bawaan 0 (aturan tim); produksi menyalakan lewat env
+# RG_SECURE_FALLBACK_ENABLED=1 sesudah wex LULUS + merge Exort.
+SECURE_FALLBACK_ENABLED = _env("RG_SECURE_FALLBACK_ENABLED", "0") == "1"
+SECURE_MAX_PRICE_USD = float(_env("RG_SECURE_MAX_PRICE_USD", "0.50"))
 
-def candidates_for(kind):
+
+def candidates_for(kind, cloud="COMMUNITY"):
     """Daftar kandidat GPU berurutan (termurah dulu) untuk satu jenis job,
     dibangun dari katalog RunPod runtime (dispatcher/catalog.py): render ->
-    hanya model NVENC terverifikasi; jenis lain -> semua Community
-    VRAM >= MIN_ASR_VRAM_GB dalam batas harga, tanpa syarat NVENC."""
+    hanya model NVENC terverifikasi; jenis lain -> semua GPU cloud itu
+    dengan VRAM >= MIN_ASR_VRAM_GB dalam batas harganya (Community
+    <= MAX_GPU_PRICE_USD; Secure <= SECURE_MAX_PRICE_USD), tanpa syarat
+    NVENC. cloud="SECURE" hanya dipakai sebagai fallback terakhir
+    (SECURE_FALLBACK_ENABLED) sesudah sapuan Community gagal total."""
     from . import catalog
     if kind in ENCODE_KINDS:
-        return catalog.render_candidates()
-    return catalog.asr_candidates()
+        return catalog.render_candidates(cloud=cloud)
+    return catalog.asr_candidates(cloud=cloud)
 
 
 # Probe NVENC: pod yang gagal probe WAJIB sudah diterminasi dalam batas ini

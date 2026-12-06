@@ -300,10 +300,20 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
     def _hunt_elapsed():
         return time.time() - hunt_start
 
+    # Daftar buruan: SEMUA Community dulu (kebijakan 12:51); Secure Cloud
+    # (mas 15:07) hanya ditambahkan di EKOR daftar bila saklarnya nyala —
+    # jadi Secure tidak pernah dicoba sebelum sapuan Community gagal,
+    # dan urutan/batas stok/batas keras yang ada tidak berubah.
+    hunt = [(g, r, "COMMUNITY")
+            for g, r in config.candidates_for(first_job["kind"])]
+    if config.SECURE_FALLBACK_ENABLED:
+        hunt += [(g, r, "SECURE")
+                 for g, r in config.candidates_for(first_job["kind"],
+                                                   cloud="SECURE")]
     while True:
         if _deadline_hit():
             _raise_deadline()
-        for gpu, rate in config.candidates_for(first_job["kind"]):
+        for gpu, rate, cloud in hunt:
             probe_fails = 0
             while probe_fails < 2:
                 if _deadline_hit():
@@ -312,11 +322,22 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
                     break  # batas tunggu stok: jangan MULAI upaya baru
                 pod_id = None
                 try:
-                    pod_id = client().create_pod(
-                        f"{config.POD_NAME_PREFIX}-{int(time.time())}", gpu)
+                    try:
+                        pod_id = client().create_pod(
+                            f"{config.POD_NAME_PREFIX}-{int(time.time())}",
+                            gpu, cloud=cloud)
+                    except TypeError:
+                        # Client lama/palsu tanpa parameter cloud: hanya
+                        # sah untuk Community (perilaku bawaan mereka).
+                        if cloud != "COMMUNITY":
+                            raise
+                        pod_id = client().create_pod(
+                            f"{config.POD_NAME_PREFIX}-{int(time.time())}",
+                            gpu)
                     if not pod_id:
                         raise PodError("create pod tidak mengembalikan id (stok kosong?)")
                     s = PodSession(client(), pod_id, gpu, rate)
+                    s.cloud = cloud
                     # Daftarkan pod ke KV SEKARANG (sebelum wait_ssh yang bisa
                     # makan menit saat image ditarik): tanpa ini reaper
                     # 15-menit bisa mengira pod sesi yang sedang start sebagai
@@ -387,6 +408,11 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
                         # berlaku — terminasi + fallback, biaya tercatat.
                         _raise_deadline(s)
                     s.stock_wait_s = _hunt_elapsed()
+                    if cloud == "SECURE":
+                        log.warning(
+                            "sesi SECURE dipakai (fallback terakhir): "
+                            "%s pod %s tarif $%.2f/jam sesudah Community "
+                            "gagal", gpu, pod_id, rate)
                     if not dedicated:
                         _session = s
                         db.set_kv("session_pod", pod_id)
@@ -394,8 +420,9 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
                 except _HardDeadlineError:
                     raise
                 except Exception as e:
-                    log.warning("start sesi gagal (%s): %s", gpu, str(e)[:200])
-                    attempts.append(f"{gpu}: {str(e)[:120]}")
+                    log.warning("start sesi gagal (%s/%s): %s",
+                                gpu, cloud, str(e)[:200])
+                    attempts.append(f"{gpu} [{cloud}]: {str(e)[:120]}")
                     if pod_id:
                         try:
                             client().terminate(pod_id)
