@@ -42,7 +42,7 @@ def test_dedicated_job_cost_uses_full_pod_lifetime(tmp_path, monkeypatch):
     sess = _fake_dedicated_session(rate=0.36, age_s=600)
     monkeypatch.setattr(service, "_session", None)
     monkeypatch.setattr(service, "_start_session",
-                        lambda job, dedicated=False: sess)
+                        lambda job, dedicated=False, **kw: sess)
     jid = db.new_job("ytclip", "render", {}, str(material))
     service._process(db.get_job(jid))
     job = db.get_job(jid)
@@ -76,7 +76,7 @@ def test_balance_delta_measured_for_dedicated_job(tmp_path, monkeypatch):
     sess = _fake_dedicated_session(rate=0.36, age_s=600)
     monkeypatch.setattr(service, "_session", None)
     monkeypatch.setattr(service, "_start_session",
-                        lambda job, dedicated=False: sess)
+                        lambda job, dedicated=False, **kw: sess)
     jid = db.new_job("ytclip", "render", {}, str(material))
     service._process(db.get_job(jid))
     job = db.get_job(jid)

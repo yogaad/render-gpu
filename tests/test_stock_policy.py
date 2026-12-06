@@ -23,7 +23,7 @@ FAKE_TYPES = [
     {"id": "NVIDIA RTX A4500", "vram_gb": 20, "community_price": 0.35},
     {"id": "NVIDIA RTX 4000 Ada Generation", "vram_gb": 20, "community_price": 0.20},
     {"id": "NVIDIA GeForce RTX 4090", "vram_gb": 24, "community_price": 0.34},  # > $0,30
-    {"id": "NVIDIA GeForce RTX 4080", "vram_gb": 16, "community_price": 0.27},  # ASR sah
+    {"id": "NVIDIA GeForce RTX 4080", "vram_gb": 16, "community_price": 0.27},  # ASR + render (terverifikasi 13:33)
     {"id": "NVIDIA GeForce RTX 3080", "vram_gb": 10, "community_price": 0.17},  # VRAM < 16
     {"id": "NVIDIA L4", "vram_gb": 24, "community_price": None},                # harga tak terbaca
     {"id": "NVIDIA A40", "vram_gb": 48, "community_price": 0.0},                # harga 0
@@ -49,9 +49,11 @@ def test_render_candidates_verified_only(monkeypatch):
     got = catalog.render_candidates()
     ids = [g for g, _ in got]
     assert set(ids) == {"NVIDIA RTX A5000", "NVIDIA RTX A4000",
-                        "NVIDIA RTX 4000 Ada Generation"}
+                        "NVIDIA RTX 4000 Ada Generation",
+                        "NVIDIA GeForce RTX 4080"}
     assert "NVIDIA RTX A4500" not in ids         # terverifikasi tapi $0,35 > batas
-    assert "NVIDIA GeForce RTX 4080" not in ids  # bukan model terverifikasi
+    assert "NVIDIA GeForce RTX 4090" not in ids  # bukan model terverifikasi
+    assert "NVIDIA GeForce RTX 3090" not in ids  # tetap dilarang untuk render
     rates = [r for _, r in got]
     assert rates == sorted(rates)
 

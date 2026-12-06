@@ -57,6 +57,9 @@ CONTAINER_DISK_GB = int(_env("RG_CONTAINER_DISK_GB", "20"))
 # - Render: HANYA model NVENC TERVERIFIKASI di GPU_CANDIDATES_ENCODE
 #   (3090 tetap DILARANG untuk render — NVENC gagal di 3 host Community
 #   semalam, keputusan mas 2026-12-06 10:15) + probe NVENC tetap wajib.
+#   RTX 4080 & 4080 SUPER DITAMBAHKAN mas 2026-12-06 13:33 (probe NVENC
+#   tetap wajib; host gagal probe DITANDAI persisten di kv bad_hosts dan
+#   tidak dicoba lagi — service._mark_bad_host).
 # Harga satu tipe tidak terbaca -> tipe disingkirkan (konservatif).
 # Katalog gagal dibaca -> STATIC_GPU_CATALOG di bawah (snapshot katalog
 # teramati 2026-12-06) dengan aturan yang sama. Tarif pod aktual dari
@@ -70,6 +73,8 @@ GPU_CANDIDATES_ENCODE = [
     ("NVIDIA RTX A4000", 0.17),
     ("NVIDIA RTX A4500", 0.19),
     ("NVIDIA RTX 4000 Ada Generation", 0.20),
+    ("NVIDIA GeForce RTX 4080", 0.27),
+    ("NVIDIA GeForce RTX 4080 SUPER", 0.28),
 ]
 # Snapshot katalog Community (id, VRAM GB, $/jam) teramati 2026-12-06 —
 # HANYA cadangan saat katalog runtime tidak terbaca; aturan harga/VRAM
@@ -109,6 +114,14 @@ STOCK_BUDGET_SECONDS = int(_env("RG_STOCK_BUDGET_SECONDS", "90"))
 # Lewat itu pre-warm BATAL: tidak dihitung ke cap boot harian, tidak kena
 # cooldown (pod tidak pernah ada), ledger mencatat "stok-batal" biaya $0.
 PREWARM_STOCK_BUDGET_SECONDS = int(_env("RG_PREWARM_STOCK_BUDGET_SECONDS", "300"))
+# BATAS KERAS RENDER (mas, 2026-12-06 13:33): job render wajib mendapat pod
+# SIAP dalam total detik ini SEJAK JOB MASUK (created_at) — BUKAN sejak
+# perburuan dimulai. Lewat batas saat pod masih boot -> pod DI-TERMINATE,
+# job jatuh ke "fallback: stok", dan biaya umur pod s/d terminate TETAP
+# dicatat ke job itu (cost_usd + stock_wait_s = waktu aktual s/d batas).
+# Berbeda dari budget stok biasa yang hanya melarang create baru. Hanya
+# berlaku job render; ASR tetap aturan 90 dtk, pre-warm tetap 300 dtk.
+RENDER_STOCK_HARD_SECONDS = int(_env("RG_RENDER_STOCK_HARD_SECONDS", "120"))
 
 
 def candidates_for(kind):
