@@ -18,7 +18,7 @@ jobs:
   deploy:
     if: github.ref == 'refs/heads/master'
     runs-on: [self-hosted, render-gpu]
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -30,14 +30,20 @@ jobs:
           git checkout master
           git merge --ff-only "$GITHUB_SHA"
 
-      - name: Build image dispatcher
-        run: sudo docker compose build
-
-      - name: Jalankan (restart container render-gpu)
-        run: sudo docker compose up -d
-
-      - name: Cek kesehatan
+      - name: Build + deploy (antre global)
         run: |
+          exec 9>/var/lock/imeijistudio-deploy.lock
+          echo "[antre-deploy] $(date '+%F %T %Z') render-gpu menunggu kunci deploy global" >> /home/imeijistudio/exort/deploy-queue.log 2>/dev/null || true
+          echo "Menunggu antrean deploy global (maks 30 menit)..."
+          if ! flock -w 1800 9; then
+            echo "GAGAL: timeout 30 menit menunggu antrean deploy global; deploy dibatalkan."
+            exit 1
+          fi
+          echo "[antre-deploy] $(date '+%F %T %Z') render-gpu memegang kunci deploy global" >> /home/imeijistudio/exort/deploy-queue.log 2>/dev/null || true
+          trap 'echo "[antre-deploy] $(date "+%F %T %Z") render-gpu melepas kunci deploy global" >> /home/imeijistudio/exort/deploy-queue.log 2>/dev/null || true' EXIT
+          echo "Kunci deploy global didapat: $(date '+%F %T %Z')"
+          sudo docker compose build
+          sudo docker compose up -d
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:47210/health >/dev/null; then
               echo "dispatcher sehat di 127.0.0.1:47210"
