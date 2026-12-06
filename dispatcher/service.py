@@ -21,6 +21,7 @@ log = logging.getLogger("dispatcher.service")
 _client = None
 _session = None  # PodSession | MockSession | None
 _current_job_id = None  # job yang sedang dijalankan _session (untuk endpoint batal)
+_current_session = None  # sesi job aktif (khusus render maupun bersama)
 _prewarm_req = None  # dict {app, ledger_id, requested_at} | None: permintaan
                      # pre-warm yang belum jadi pod (diproses run_loop)
 
@@ -773,16 +774,21 @@ def request_cancel(job):
         _log_job(job, "cancelled", note="cancel_queued")
         return {"action": "cancelled", "job": db.get_job(job["id"])}
     db.update_job(job["id"], cancel_requested=1)
-    if status == "running" and _current_job_id == job["id"] and _session is not None:
-        try:
-            _session.terminate()
-        except Exception:
-            log.exception("terminasi pod untuk batal job %s gagal", job["id"])
+    if status == "running" and _current_job_id == job["id"]:
+        # Pod job render khusus tidak ada di _session global (sesi
+        # bersama ASR saja) — terminasi sesi AKTIF job ini supaya pod
+        # tidak jalan terus berbayar sesudah batal diminta.
+        sess = _current_session if _current_session is not None else _session
+        if sess is not None:
+            try:
+                sess.terminate()
+            except Exception:
+                log.exception("terminasi pod untuk batal job %s gagal", job["id"])
     return {"action": "cancelling", "job": db.get_job(job["id"])}
 
 
 def _process(job):
-    global _session, _current_job_id
+    global _session, _current_job_id, _current_session
     # Pagar biaya harian (akumulasi log/db) — pod TIDAK dinyalakan bila melewati batas.
     if db.spent_today_usd() >= config.MAX_DAY_USD:
         db.update_job(job["id"], status="fallback",
@@ -879,6 +885,7 @@ def _process(job):
     result, error = None, None
     cancelled = False
     _current_job_id = job["id"]
+    _current_session = session
     try:
         fresh = db.get_job(job["id"])
         if fresh and fresh.get("cancel_requested"):
@@ -894,6 +901,7 @@ def _process(job):
             error = e
     finally:
         _current_job_id = None
+        _current_session = None
     if not cancelled and error is None:
         fresh = db.get_job(job["id"])
         if fresh and fresh.get("cancel_requested"):
