@@ -15,7 +15,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,
   app TEXT NOT NULL,
-  kind TEXT NOT NULL,               -- asr | render
+  kind TEXT NOT NULL,               -- asr | render | prewarm (baris ledger, bukan job antrean)
   status TEXT NOT NULL,             -- queued|preparing|running|done|failed|fallback
   params_json TEXT NOT NULL DEFAULT '{}',
   material_path TEXT,
@@ -42,6 +42,12 @@ CREATE TABLE IF NOT EXISTS tokens (
   consumed INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS prewarm_stats (
+  day TEXT PRIMARY KEY,             -- tanggal WIB 'YYYY-MM-DD'
+  booted INTEGER DEFAULT 0,         -- pod prewarm yang benar-benar boot hari itu
+  used INTEGER DEFAULT 0,           -- berakhir TERPAKAI (job datang saat pod hangat)
+  wasted INTEGER DEFAULT 0          -- berakhir TERBUANG (mati tanpa job -> cooldown)
+);
 """
 
 
@@ -69,14 +75,14 @@ with _lock:
     _db.commit()
 
 
-def new_job(app, kind, params, material_path=None, dedupe_key=None):
+def new_job(app, kind, params, material_path=None, dedupe_key=None, status="queued"):
     jid = uuid.uuid4().hex[:12]
     now = time.time()
     with _lock:
         _db.execute(
             "INSERT INTO jobs (id, app, kind, status, params_json, material_path, dedupe_key, created_at, updated_at)"
             " VALUES (?,?,?,?,?,?,?,?,?)",
-            (jid, app, kind, "queued", json.dumps(params or {}), material_path, dedupe_key, now, now),
+            (jid, app, kind, status, json.dumps(params or {}), material_path, dedupe_key, now, now),
         )
         _db.commit()
     return jid
@@ -140,6 +146,58 @@ def requeue_stale():
         _db.execute("UPDATE jobs SET status='queued', updated_at=? WHERE status IN ('preparing','running')",
                     (time.time(),))
         _db.commit()
+
+
+def expire_stale_prewarm():
+    """Saat service start: baris ledger prewarm (kind='prewarm') yang masih
+    berstatus 'prewarm' dari proses sebelumnya ditutup 'expired' — pod-nya
+    sendiri ditangani jalur session_pod basi / reaper."""
+    with _lock:
+        _db.execute("UPDATE jobs SET status='expired', finished_at=?, "
+                    "error='dispatcher restart saat prewarm menggantung', updated_at=? "
+                    "WHERE kind='prewarm' AND status='prewarm'",
+                    (time.time(), time.time()))
+        _db.commit()
+
+
+# ---------------- penghitung pre-warm harian (mas 2026-12-06 12:01) ----------------
+
+def wib_day(ts=None):
+    """Tanggal kalender WIB (UTC+7) 'YYYY-MM-DD' — acuan cap & penghitung
+    harian pre-warm. WIB tidak punya DST, jadi geser +7 jam cukup."""
+    return time.strftime("%Y-%m-%d", time.gmtime((ts or time.time()) + 7 * 3600))
+
+
+def prewarm_stats(day=None):
+    """Penghitung pre-warm satu hari WIB: {day, booted, used, wasted}.
+    Baca untuk laporan: SELECT * FROM prewarm_stats ORDER BY day DESC."""
+    day = day or wib_day()
+    with _lock:
+        row = _db.execute("SELECT * FROM prewarm_stats WHERE day=?", (day,)).fetchone()
+    if row is None:
+        return {"day": day, "booted": 0, "used": 0, "wasted": 0}
+    return dict(row)
+
+
+def _prewarm_stat_inc(column):
+    day = wib_day()
+    with _lock:
+        _db.execute("INSERT INTO prewarm_stats (day, booted, used, wasted) "
+                    "VALUES (?,0,0,0) ON CONFLICT(day) DO NOTHING", (day,))
+        _db.execute(f"UPDATE prewarm_stats SET {column}={column}+1 WHERE day=?", (day,))
+        _db.commit()
+
+
+def prewarm_stat_boot():
+    _prewarm_stat_inc("booted")
+
+
+def prewarm_stat_used():
+    _prewarm_stat_inc("used")
+
+
+def prewarm_stat_wasted():
+    _prewarm_stat_inc("wasted")
 
 
 def spent_today_usd():

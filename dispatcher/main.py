@@ -5,6 +5,12 @@ Endpoint:
 - POST /jobs                      -> antrean job asr|render (model job resmi
                                      mas 2026-12-06; kind "proses" sudah pensiun)
 - GET  /jobs/{id}                 -> status + hasil
+- POST /prewarm                   -> PRE-WARM (mas 2026-12-06 11:52): boot 1 pod
+                                     lebih dulu agar job berikutnya tanpa boot;
+                                     maks 1 pod, tanpa job 180 dtk -> terminate
+                                     + biaya tercatat di ledger queue.db.
+                                     Auth: token seperti endpoint ASR + x-app.
+- GET  /prewarm                   -> status pre-warm: none|warming|warm
 - POST /v1/audio/transcriptions   -> SINKRON, kompatibel OpenAI (Tahap 1, jalur ASR ytclip).
                                      Koneksi ditahan sampai job selesai (kontrak quas:
                                      tanpa 429/503 untuk antre/sibuk). Alias:
@@ -71,6 +77,7 @@ def health():
     return {"ok": True, "backend": config.RUNPOD_BACKEND, "executor": config.EXECUTOR,
             "transfer_mode": config.TRANSFER_MODE,
             "active_jobs": len(db.active_jobs()),
+            "prewarm": service.prewarm_status(),
             "spent_today_usd": round(db.spent_today_usd(), 4),
             "max_job_usd": config.MAX_JOB_USD, "max_day_usd": config.MAX_DAY_USD,
             "require_x_app": config.REQUIRE_X_APP}
@@ -106,6 +113,39 @@ def get_job(job_id: str):
     if not job:
         raise HTTPException(404, "job tidak ditemukan")
     return db.job_view(job)
+
+
+# ---------------- PRE-WARM (mas, 2026-12-06 11:52) ----------------
+
+@app.post("/prewarm")
+async def prewarm(request: Request):
+    """Boot 1 pod lebih dulu (dipanggil ytclip saat user membuka halaman
+    pilih momen) supaya job asr/render berikutnya memakai pod hangat TANPA
+    boot baru. Maks 1 pod: panggilan saat pod sudah hangat/sedang boot =
+    no-op sukses yang menyebut pod yang ada. Tanpa job dalam
+    RG_PREWARM_IDLE_SECONDS (bawaan 180) -> pod diterminasi otomatis dan
+    biayanya tercatat sebagai baris ledger kind='prewarm' di queue.db.
+    Auth: token yang sama dengan endpoint transkripsi + identitas x-app."""
+    _check_asr_key(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    app_name = _caller_app(request, (body or {}).get("app"))
+    res = service.request_prewarm(app_name)
+    if res["status"] in ("refused", "cooldown"):
+        # Ditolak TANPA boot: cap harian / cap prewarm / cooldown sesudah
+        # pre-warm terbuang — badan respons menyebut alasan + angka sisa.
+        return JSONResponse(status_code=429, content=res)
+    code = 202 if res["status"] == "warming" and not res.get("existing") else 200
+    return JSONResponse(status_code=code, content=res)
+
+
+@app.get("/prewarm")
+def prewarm_status(request: Request):
+    _check_asr_key(request)
+    _caller_app(request)
+    return service.prewarm_status()
 
 
 # ---------------- endpoint file sementara (untuk pod) ----------------
