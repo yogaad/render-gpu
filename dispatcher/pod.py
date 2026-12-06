@@ -68,11 +68,12 @@ def _scp_args(port):
 
 
 class PodSession:
-    def __init__(self, client, pod_id, gpu, rate):
+    def __init__(self, client, pod_id, gpu, rate, cloud="COMMUNITY"):
         self.client = client
         self.pod_id = pod_id
         self.gpu = gpu
         self.rate = rate
+        self.cloud = cloud  # COMMUNITY | SECURE (fallback terakhir, mas 15:07)
         self.started_at = time.time()
         self.ip = None
         self.port = None
