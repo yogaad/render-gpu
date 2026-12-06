@@ -4,9 +4,14 @@ name: build-pod-image
 # dibangun di server imeijistudio — disk server sempit. Build di runner
 # GitHub (ubuntu-latest), push ke GHCR memakai GITHUB_TOKEN bawaan Actions.
 # Package diset PUBLIC supaya pod RunPod bisa pull tanpa kredensial.
+# Pemicu develop -> master (mas 2026-12-06 21:28: SEMUA branch berbasis
+# master; develop sudah tidak dipakai). Versi lama mendengarkan develop,
+# sehingga merge fb86118 (dukungan ASS overlay) ke master TIDAK pernah
+# membangun ulang image — image basi 6 Des 10:27 ikut terpakai dan
+# watermark GPU hilang (insiden 2026-12-07).
 on:
   push:
-    branches: [develop]
+    branches: [master]
     paths:
       - "pod_image/**"
       - ".github/workflows/build-pod-image.yml"

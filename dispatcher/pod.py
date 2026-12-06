@@ -28,6 +28,34 @@ class PodError(RuntimeError):
     pass
 
 
+def _pilih_worker(session):
+    """Pilih worker pod yang menjalankan job.
+
+    Worker repo SELALU sumber kebenaran. Insiden 2026-12-07 (verifikasi
+    wex: overlay GPU BELUM LULUS): image pod
+    ghcr.io/yogaad/render-gpu-worker:latest terakhir dibangun 6 Des 10:27,
+    SEBELUM dukungan ASS overlay (fb86118, 7 Des 00:43). Kode lama memakai
+    worker baked-in /opt/worker/pod_worker.py bila ada di pod dan HANYA
+    scp worker segar bila tidak ada — jadi worker basi (tanpa cabang ASS)
+    berjalan, ASS di job.json diabaikan, pod jatuh ke jalur SRT, watermark
+    hilang. Perilaku baru: worker + uploader segar dari repo SELALU di-scp
+    dulu; /opt/worker hanya cadangan bila scp gagal (dan bila cadangan itu
+    pun tidak ada, error diteruskan — lebih baik job gagal daripada render
+    diam-diam tanpa watermark).
+    """
+    try:
+        session.scp_to(WORKER_LOCAL, "/root/pod_worker.py")
+        session.scp_to(UPLOADER_LOCAL, "/root/uploader.py")
+        return "/root/pod_worker.py"
+    except PodError:
+        probe = session.ssh(
+            "test -f /opt/worker/pod_worker.py && echo ada || echo tidak",
+            timeout=30)
+        if "ada" in (probe.stdout or ""):
+            return "/opt/worker/pod_worker.py"
+        raise
+
+
 def _ssh_args(ip, port, user="root"):
     return ["ssh", "-i", str(config.SSH_KEY), "-p", str(port),
             "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
@@ -161,12 +189,7 @@ class PodSession:
         self.scp_to(spec_local, f"{remote_dir}/job.json")
         spec_local.unlink(missing_ok=True)
 
-        worker_path = "/opt/worker/pod_worker.py"
-        probe = self.ssh(f"test -f {worker_path} && echo ada || echo tidak", timeout=30)
-        if "ada" not in probe.stdout:
-            self.scp_to(WORKER_LOCAL, "/root/pod_worker.py")
-            self.scp_to(UPLOADER_LOCAL, "/root/uploader.py")
-            worker_path = "/root/pod_worker.py"
+        worker_path = _pilih_worker(self)
 
         run = (f"cd {remote_dir} && {LD} timeout {int(budget_s)} "
                f"python3 {worker_path} --job job.json --out out > run.log 2>&1; "
