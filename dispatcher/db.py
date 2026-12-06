@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,
   app TEXT NOT NULL,
   kind TEXT NOT NULL,               -- asr | render | prewarm (baris ledger, bukan job antrean)
-  status TEXT NOT NULL,             -- queued|preparing|running|done|failed|fallback
+  status TEXT NOT NULL,             -- queued|preparing|running|done|failed|fallback|cancelled
   params_json TEXT NOT NULL DEFAULT '{}',
   material_path TEXT,
   result_json TEXT,
@@ -75,9 +75,13 @@ with _lock:
                        # (atau s/d keputusan fallback stok). Baris prewarm
                        # ikut mencatat (batal-stok = +-budget prewarm 300).
                        ("stock_wait_s", "REAL DEFAULT 0"),
+<<<<<<< HEAD
                        # Batch render 1 sesi pod (Rubick): id batch
                        # dari header x-batch-id / params.batch_id.
                        ("batch_id", "TEXT")):
+=======
+                       ("cancel_requested", "INTEGER DEFAULT 0")):
+>>>>>>> d0d4af4 (feat(dispatcher): endpoint batal job POST /jobs/{id}/cancel — antre langsung cancelled, berjalan pod diterminasi + biaya tercatat, hanya pemilik (x-app) yang boleh (mas 19:23))
         if _col not in _existing:
             _db.execute(f"ALTER TABLE jobs ADD COLUMN {_col} {_ddl}")
     _db.commit()

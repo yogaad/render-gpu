@@ -20,6 +20,7 @@ log = logging.getLogger("dispatcher.service")
 
 _client = None
 _session = None  # PodSession | MockSession | None
+_current_job_id = None  # job yang sedang dijalankan _session (untuk endpoint batal)
 _prewarm_req = None  # dict {app, ledger_id, requested_at} | None: permintaan
                      # pre-warm yang belum jadi pod (diproses run_loop)
 
@@ -744,8 +745,44 @@ def _fallback_pod_start(job, e):
     _cleanup_job_files(job)
 
 
+class _JobCancelled(Exception):
+    """Diangkat di dalam _process saat job ditandai cancel_requested."""
+
+
+_JOB_TERMINAL = ("done", "failed", "fallback", "cancelled")
+
+
+def request_cancel(job):
+    """Minta batalkan job (endpoint POST /jobs/{id}/cancel, mas 2026-12-06 19:23).
+
+    - queued    -> langsung 'cancelled' (pod tidak pernah dinyalakan, biaya 0).
+    - preparing -> ditandai cancel_requested; run_loop menutupnya sesudah
+                   persiapan material, sebelum _process.
+    - running   -> ditandai cancel_requested + pod sesi aktif DI-TERMINATE
+                   saat itu juga supaya job tidak jadi yatim berbayar;
+                   _process menutupnya sebagai 'cancelled' dengan akuntansi
+                   umur pod yang sama seperti jalur selesai/gagal.
+    - terminal  -> tidak berubah (idempoten).
+    """
+    status = job["status"]
+    if status in _JOB_TERMINAL:
+        return {"action": "already_terminal", "job": job}
+    if status == "queued":
+        db.update_job(job["id"], status="cancelled",
+                      error="dibatalkan oleh pemanggil", finished_at=time.time())
+        _log_job(job, "cancelled", note="cancel_queued")
+        return {"action": "cancelled", "job": db.get_job(job["id"])}
+    db.update_job(job["id"], cancel_requested=1)
+    if status == "running" and _current_job_id == job["id"] and _session is not None:
+        try:
+            _session.terminate()
+        except Exception:
+            log.exception("terminasi pod untuk batal job %s gagal", job["id"])
+    return {"action": "cancelling", "job": db.get_job(job["id"])}
+
+
 def _process(job):
-    global _session
+    global _session, _current_job_id
     # Pagar biaya harian (akumulasi log/db) — pod TIDAK dinyalakan bila melewati batas.
     if db.spent_today_usd() >= config.MAX_DAY_USD:
         db.update_job(job["id"], status="fallback",
@@ -840,10 +877,28 @@ def _process(job):
     turn_start = session.elapsed_s
     budget_s = _job_run_budget_s(session, turn_start)
     result, error = None, None
+    cancelled = False
+    _current_job_id = job["id"]
     try:
+        fresh = db.get_job(job["id"])
+        if fresh and fresh.get("cancel_requested"):
+            raise _JobCancelled()
         result = session.run_job(db.get_job(job["id"]), budget_s)
+    except _JobCancelled:
+        cancelled = True
     except Exception as e:
-        error = e
+        fresh = db.get_job(job["id"])
+        if fresh and fresh.get("cancel_requested"):
+            cancelled = True
+        else:
+            error = e
+    finally:
+        _current_job_id = None
+    if not cancelled and error is None:
+        fresh = db.get_job(job["id"])
+        if fresh and fresh.get("cancel_requested"):
+            cancelled = True
+            result = None
     exec_seconds = session.elapsed_s - turn_start
 
     # AKUNTANSI UMUR PENUH POD (mas 2026-12-06 10:32): cost_usd BUKAN lagi
@@ -884,7 +939,15 @@ def _process(job):
                   pod_lifetime_s=int(lifetime_s), balance_delta_usd=bdelta,
                   stock_wait_s=job_stock_wait,
                   cost_source="rate_x_lifetime_est", finished_at=time.time())
-    if error is None:
+    if cancelled:
+        db.update_job(job["id"], status="cancelled",
+                      error="dibatalkan oleh pemanggil", **fields)
+        _log_job(db.get_job(job["id"]), "cancelled", exec_seconds, cost,
+                 note="cancel_running",
+                 transfer=getattr(session, "last_transfer", None))
+        if not dedicated:
+            _stop_session()  # pod bersama sudah diterminasi; jangan dipakai lagi
+    elif error is None:
         db.update_job(job["id"], status="done", result_json=json.dumps(result), **fields)
         _log_job(db.get_job(job["id"]), "success", exec_seconds, cost,
                  transfer=getattr(session, "last_transfer", None))
@@ -937,6 +1000,13 @@ def run_loop():
                     continue
                 job = db.get_job(job["id"])
                 if job is None or job["status"] == "fallback":
+                    continue
+                if job.get("cancel_requested"):
+                    db.update_job(job["id"], status="cancelled",
+                                  error="dibatalkan oleh pemanggil",
+                                  finished_at=time.time())
+                    _log_job(job, "cancelled", note="cancel_preparing")
+                    _cleanup_job_files(job)
                     continue
             _process(job)
         except Exception:

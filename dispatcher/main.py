@@ -5,6 +5,10 @@ Endpoint:
 - POST /jobs                      -> antrean job asr|render (model job resmi
                                      mas 2026-12-06; kind "proses" sudah pensiun)
 - GET  /jobs/{id}                 -> status + hasil
+- POST /jobs/{id}/cancel          -> batalkan job (antre: langsung cancelled;
+                                     berjalan: pod diterminasi, job ditutup
+                                     'cancelled' + biaya umur pod tercatat).
+                                     Auth: token ASR + x-app pemilik job.
 - POST /prewarm                   -> PRE-WARM (mas 2026-12-06 11:52): boot 1 pod
                                      lebih dulu agar job berikutnya tanpa boot;
                                      maks 1 pod, tanpa job 180 dtk -> terminate
@@ -115,6 +119,25 @@ def create_job(body: dict, request: Request):
     jid = db.new_job(_caller_app(request, body.get("app")), kind, params, material,
                    batch_id=(batch_id.strip() if isinstance(batch_id, str) else None))
     return {"id": jid, "status": "queued"}
+
+
+@app.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, request: Request):
+    """Batalkan job GPU (mas 2026-12-06 19:23): job ytclip yang dibatalkan
+    user TIDAK boleh meninggalkan job/pod yatim di dispatcher. Hanya
+    aplikasi pemilik job (x-app yang sama) yang boleh membatalkan."""
+    _check_asr_key(request)
+    app_name = _caller_app(request)
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404, "job tidak ditemukan")
+    if app_name != "unknown" and job["app"] != app_name:
+        raise HTTPException(403, "job ini milik aplikasi lain")
+    res = service.request_cancel(job)
+    view = db.job_view(res["job"])
+    view["cancel_action"] = res["action"]
+    code = 202 if res["action"] == "cancelling" else 200
+    return JSONResponse(status_code=code, content=view)
 
 
 @app.get("/jobs/{job_id}")
