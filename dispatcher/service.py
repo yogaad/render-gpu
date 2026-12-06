@@ -419,8 +419,8 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
                         # berlaku — terminasi + fallback, biaya tercatat.
                         _raise_deadline(s)
                     s.stock_wait_s = _hunt_elapsed()
-                    if job.get("id"):
-                        db.update_job(job["id"], cloud=cloud)
+                    if first_job.get("id"):
+                        db.update_job(first_job["id"], cloud=cloud)
                     if cloud == "SECURE":
                         log.warning(
                             "sesi SECURE dipakai (fallback terakhir): "
