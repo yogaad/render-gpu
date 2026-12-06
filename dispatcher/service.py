@@ -243,8 +243,9 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
     keputusan fallback) -> job jatuh ke fallback "fallback: stok".
     Sesi yang berhasil membawa atribut stock_wait_s (s/d pod siap pakai).
 
-    hard_deadline (epoch; khusus job render, mas 2026-12-06 13:33): BATAS
-    KERAS total sejak job masuk (created_at + RENDER_STOCK_HARD_SECONDS).
+    hard_deadline (epoch; job render mas 2026-12-06 13:33, job ASR mas
+    2026-12-06 14:30): BATAS KERAS total sejak job masuk (created_at +
+    RENDER_STOCK_HARD_SECONDS / ASR_STOCK_HARD_SECONDS).
     Pod yang masih boot saat deadline lewat diterminasi terkonfirmasi dan
     biayanya dibawa _HardDeadlineError; host gagal probe ditandai
     persisten (kv bad_hosts) dan dilewati perburuan berikutnya.
@@ -276,9 +277,10 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
             life = session.lifetime_s()
             wasted["lifetime_s"] += life
             wasted["cost_usd"] += life / 3600.0 * session.rate
+        limit_s = int(hard_deadline - job_created_at)
         err = _HardDeadlineError(
-            f"GPU_STOCK_EXHAUSTED: batas keras render "
-            f"{config.RENDER_STOCK_HARD_SECONDS} dtk sejak job masuk "
+            f"GPU_STOCK_EXHAUSTED: batas keras "
+            f"{first_job['kind']} {limit_s} dtk sejak job masuk "
             f"terlewati (pod boot diterminasi; biaya "
             f"${wasted['cost_usd']:.4f} tercatat)")
         err.stock_wait_s = time.time() - job_created_at
@@ -711,8 +713,9 @@ def _fallback_pod_start(job, e):
     else:
         note = "pod_start_failed"
         error = str(e)
-    # Biaya pod boot yang dibunuh batas keras render (mas 2026-12-06
-    # 13:33) TETAP dicatat ke job ini: cost_usd + pod_lifetime_s di baris
+    # Biaya pod boot yang dibunuh batas keras (render mas 2026-12-06
+    # 13:33; ASR 14:30) TETAP dicatat ke job ini: cost_usd +
+    # pod_lifetime_s di baris
     # job (ikut terhitung pagar harian) dan di log biaya.
     pod_cost = float(getattr(e, "pod_cost_usd", 0.0) or 0.0)
     pod_life = float(getattr(e, "pod_lifetime_s", 0.0) or 0.0)
@@ -786,7 +789,13 @@ def _process(job):
     else:
         if _session is None:
             try:
-                _start_session(job)
+                # ASR membawa BATAS KERAS 60 dtk (mas 2026-12-06 14:30):
+                # pod diam/error saat boot dibunuh pada batasnya dan job
+                # langsung fallback, bukan menunggu wait_ssh 240 dtk.
+                _start_session(
+                    job,
+                    hard_deadline=(job["created_at"]
+                                   + config.ASR_STOCK_HARD_SECONDS))
             except PodError as e:
                 _fallback_pod_start(job, e)
                 return

@@ -129,8 +129,19 @@ PREWARM_STOCK_BUDGET_SECONDS = int(_env("RG_PREWARM_STOCK_BUDGET_SECONDS", "300"
 # job jatuh ke "fallback: stok", dan biaya umur pod s/d terminate TETAP
 # dicatat ke job itu (cost_usd + stock_wait_s = waktu aktual s/d batas).
 # Berbeda dari budget stok biasa yang hanya melarang create baru. Hanya
-# berlaku job render; ASR tetap aturan 90 dtk, pre-warm tetap 300 dtk.
+# berlaku job render; pre-warm tetap aturan 300 dtk.
 RENDER_STOCK_HARD_SECONDS = int(_env("RG_RENDER_STOCK_HARD_SECONDS", "120"))
+
+# BATAS KERAS ASR (mas 2026-12-06 14:30): total waktu menyalakan sesi untuk
+# job ASR dibatasi KERAS sejak job masuk (created_at + nilai ini), pola yang
+# sama dengan render. Latar: 2026-12-06 14:18 & 14:23 dua job ASR produksi
+# menunggu 251-255 dtk karena pod A4500 yang didapat tidak pernah siap SSH
+# dan wait_ssh 240 dtk tidak dipotong budget stok biasa -> klien menerima
+# 502 setelah +-4,5 menit. Dengan batas ini pod yang diam/error dibunuh
+# terkonfirmasi paling lambat pada batasnya, job langsung "fallback: stok"
+# (klien pindah ke Groq/lokal), dan biaya umur pod gagal-boot TETAP tercatat
+# ke ledger job. Bawaan 60 = perintah mas: gagal harus dibalas < 60 dtk.
+ASR_STOCK_HARD_SECONDS = int(_env("RG_ASR_STOCK_HARD_SECONDS", "60"))
 
 
 def candidates_for(kind):
