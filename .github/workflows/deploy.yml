@@ -30,6 +30,18 @@ jobs:
           git checkout master
           git merge --ff-only "$GITHUB_SHA"
 
+      - name: Catat info versi dari CI (origin/master)
+        run: |
+          {
+            echo "APP_VERSION=$(git log origin/master -1 --format=%h)"
+            echo "APP_COMMIT_URL=https://github.com/yogaad/render-gpu/commit/$(git log origin/master -1 --format=%H)"
+            echo "APP_DEPLOYED_AT=$(TZ=Asia/Jakarta date '+%Y-%m-%dT%H:%M:%S+07:00')"
+            echo "APP_COMMIT_MESSAGE<<EOF_VERSION_MSG"
+            git log origin/master -1 --format=%B
+            echo "EOF_VERSION_MSG"
+          } >> "$GITHUB_ENV"
+          echo "Versi deploy: $(git log origin/master -1 --format=%h) - $(git log origin/master -1 --format=%s)"
+
       - name: Gerbang slot 30 menit per repo
         run: |
           STAMP_FILE=/home/imeijistudio/exort/deploy-stamp/render-gpu

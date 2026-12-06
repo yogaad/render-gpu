@@ -23,6 +23,10 @@ services:
       RG_RESULTS_DIR: /results
       RG_COST_LOG: /app/data/render-log.jsonl
       RG_SSH_KEY: /run/secrets/runpod_ed25519
+      APP_VERSION: ${APP_VERSION:-}
+      APP_COMMIT_URL: ${APP_COMMIT_URL:-}
+      APP_COMMIT_MESSAGE: ${APP_COMMIT_MESSAGE:-}
+      APP_DEPLOYED_AT: ${APP_DEPLOYED_AT:-}
     ports:
       - "127.0.0.1:47210:47210"
     volumes:
