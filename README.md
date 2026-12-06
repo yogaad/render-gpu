@@ -1,7 +1,7 @@
 # render-gpu — Dispatcher Render GPU (Fase 2)
 
 Service lokal di server imeijistudio yang mengantre job ASR/render, menyalakan pod
-RunPod Community (A5000 utama) hanya saat bahan job sudah siap di server, memproses
+RunPod Community hanya saat bahan job sudah siap di server, memproses
 job secara berurutan dalam satu pod, lalu **langsung menerminasi pod begitu antrean
 kosong**. Dokumentasi lengkap: `~/exort/dispatcher-fase2.md` (di VM Exort).
 
@@ -14,6 +14,22 @@ kosong**. Dokumentasi lengkap: `~/exort/dispatcher-fase2.md` (di VM Exort).
 | GET | `/jobs/{id}` | status + hasil job |
 | POST | `/v1/audio/transcriptions` | transkripsi **sinkron** kompatibel OpenAI (jalur ASR ytclip Tahap 1) |
 | GET/POST | `/f/{token}` | tautan file sementara untuk pod (token acak, 1 jam, per job) |
+
+## Kebijakan GPU & stok (mas 2026-12-06 12:51)
+
+KHUSUS Community Cloud (Secure tidak dipakai). Daftar kandidat dibangun dari
+katalog RunPod saat runtime (`dispatcher/catalog.py`), termurah dulu, harga
+Community <= $0,30/jam (harga tak terbaca = tipe disingkirkan):
+
+- `asr`: GPU Community APA PUN dengan VRAM >= 16 GB, TANPA syarat NVENC.
+- `render`: hanya model NVENC terverifikasi (A5000/A4000/A4500/RTX 4000 Ada)
+  + probe NVENC wajib di pod; RTX 3090 tetap dilarang untuk render.
+
+Batas tunggu stok 90 detik per job (`RG_STOCK_BUDGET_SECONDS`): lewat ->
+job `fallback` beralasan `fallback: stok` (render -> CPU, asr -> Groq).
+Pre-warm pengecualian: 300 detik (`RG_PREWARM_STOCK_BUDGET_SECONDS`), lewat
+-> batal-stok (tanpa cap boot, tanpa cooldown). Waktu tunggu stok tercatat
+per job di kolom `stock_wait_s` queue.db — query laporan: ~/exort/dispatcher-stok.md.
 
 Jenis job (model resmi mas 2026-12-06; `proses` sudah pensiun): `asr` = bahan
 file AUDIO saja, pod hanya Whisper (juga jalur endpoint sinkron di atas);

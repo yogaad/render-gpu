@@ -57,6 +57,7 @@ class PodSession:
         self.served = []              # id job yang dilayani sesi ini, berurutan
         self.terminated_at = None
         self.terminated_confirmed = False
+        self.stock_wait_s = 0.0       # detik berburu stok s/d sesi siap (diisi service)
 
     @property
     def elapsed_s(self):
@@ -248,6 +249,7 @@ class MockSession:
         self.served = []
         self.terminated_at = None
         self.terminated_confirmed = False
+        self.stock_wait_s = 0.0
 
     @property
     def elapsed_s(self):

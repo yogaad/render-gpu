@@ -46,49 +46,80 @@ POD_BOOTSTRAP = _env("RG_POD_BOOTSTRAP", "0") == "1"  # hanya untuk image tanpa 
 POD_NAME_PREFIX = "render-gpu"
 CONTAINER_DISK_GB = int(_env("RG_CONTAINER_DISK_GB", "20"))
 
-# Kebijakan stok GPU (mas, 2026-12-06 03:06): kandidat dicoba BERURUTAN bila stok
-# kosong. Job encode (render) wajib lolos probe NVENC di pod; job ASR murni
-# tidak. Menunggu stok gratis (pod belum nyala) tapi total tunggu/retry dibatasi
-# STOCK_BUDGET_SECONDS, lalu job jatuh ke fallback. Tarif = Community teramati
-# 2026-12-06; tarif aktual dari respons API (costPerHr) menimpa nilai ini bila ada.
-# Kandidat per jenis job (keputusan mas 2026-12-06 10:15): job ENCODE
-# (render) TIDAK BOLEH memakai RTX 3090 sama sekali — NVENC gagal di 3 host
-# 3090 Community semalam (libnvidia-encode tidak diekspos host). Dispatcher
-# memang hanya membuat pod Community (runpod.py: cloud="COMMUNITY"), dan
-# kebijakan ini ditulis per MODEL GPU sehingga 3090 Secure pun ikut tersisih
-# dari render sampai mas memutuskan lain. Job ASR murni tetap boleh 3090
-# (tidak butuh NVENC).
-GPU_CANDIDATES_ASR = [
-    ("NVIDIA RTX A5000", 0.16),
-    ("NVIDIA RTX A4000", 0.16),
-    ("NVIDIA RTX A4500", 0.20),
-    ("NVIDIA RTX 4000 Ada Generation", 0.20),
-    ("NVIDIA GeForce RTX 3090", 0.22),
-]
+# Kebijakan stok GPU (mas, 2026-12-06 12:51 — MENGGANTIKAN daftar tetap
+# 03:06/10:15): KHUSUS Community Cloud, Secure Cloud TIDAK dipakai.
+# Daftar kandidat kini DIBANGUN DARI KATALOG RunPod saat runtime
+# (dispatcher/catalog.py, GraphQL gpuTypes — harga Community aktual),
+# diurutkan dari yang termurah:
+# - ASR: GPU Community APA PUN dengan VRAM >= MIN_ASR_VRAM_GB, harga
+#   <= MAX_GPU_PRICE_USD, TANPA syarat/probe NVENC (Whisper tidak butuh
+#   encode). RTX 3090 sah untuk ASR.
+# - Render: HANYA model NVENC TERVERIFIKASI di GPU_CANDIDATES_ENCODE
+#   (3090 tetap DILARANG untuk render — NVENC gagal di 3 host Community
+#   semalam, keputusan mas 2026-12-06 10:15) + probe NVENC tetap wajib.
+# Harga satu tipe tidak terbaca -> tipe disingkirkan (konservatif).
+# Katalog gagal dibaca -> STATIC_GPU_CATALOG di bawah (snapshot katalog
+# teramati 2026-12-06) dengan aturan yang sama. Tarif pod aktual dari
+# respons API (costPerHr) tetap menimpa tarif daftar bila tersedia.
+MAX_GPU_PRICE_USD = float(_env("RG_MAX_GPU_PRICE_USD", "0.30"))
+MIN_ASR_VRAM_GB = int(_env("RG_MIN_ASR_VRAM_GB", "16"))
+CATALOG_TTL_SECONDS = int(_env("RG_CATALOG_TTL_SECONDS", "600"))
+# Model NVENC terverifikasi untuk render (nama + tarif statis cadangan).
 GPU_CANDIDATES_ENCODE = [
     ("NVIDIA RTX A5000", 0.16),
-    ("NVIDIA RTX A4000", 0.16),
-    ("NVIDIA RTX A4500", 0.20),
+    ("NVIDIA RTX A4000", 0.17),
+    ("NVIDIA RTX A4500", 0.19),
     ("NVIDIA RTX 4000 Ada Generation", 0.20),
 ]
-# Nama lama dipertahankan (= daftar ASR, paling lengkap) demi kompatibilitas.
-GPU_CANDIDATES = GPU_CANDIDATES_ASR
-GPU_PRIMARY = GPU_CANDIDATES[0][0]
-GPU_PRIMARY_RATE = GPU_CANDIDATES[0][1]
+# Snapshot katalog Community (id, VRAM GB, $/jam) teramati 2026-12-06 —
+# HANYA cadangan saat katalog runtime tidak terbaca; aturan harga/VRAM
+# yang sama diterapkan di atasnya (dispatcher/catalog.py).
+STATIC_GPU_CATALOG = [
+    ("NVIDIA RTX A5000", 24, 0.16),
+    ("NVIDIA RTX A4000", 16, 0.17),
+    ("NVIDIA RTX A4500", 20, 0.19),
+    ("NVIDIA RTX 4000 Ada Generation", 20, 0.20),
+    ("NVIDIA GeForce RTX 3090", 24, 0.22),
+    ("Tesla V100-SXM2-16GB", 16, 0.23),
+    ("NVIDIA GeForce RTX 3090 Ti", 24, 0.27),
+    ("NVIDIA GeForce RTX 4080", 16, 0.27),
+    ("NVIDIA GeForce RTX 4080 SUPER", 16, 0.28),
+]
+# Nama lama dipertahankan demi kompatibilitas (daftar statis ASR, termurah
+# dulu). Daftar HIDUP ada di dispatcher.catalog (dipakai candidates_for).
+GPU_CANDIDATES = [(gid, rate) for gid, _vram, rate in
+                  sorted(STATIC_GPU_CATALOG, key=lambda x: (x[2], x[0]))
+                  if rate <= MAX_GPU_PRICE_USD]
+GPU_CANDIDATES_ASR = GPU_CANDIDATES
+GPU_PRIMARY = GPU_CANDIDATES_ENCODE[0][0]
+GPU_PRIMARY_RATE = GPU_CANDIDATES_ENCODE[0][1]
 # Model job resmi (mas, 2026-12-06): hanya "asr" (bahan AUDIO saja, pod hanya
 # Whisper) dan "render" (potongan HQ + koordinat crop dari server, pod hanya
 # trim/crop/subtitle/NVENC). Job "proses" (pod tarik video penuh + preview)
 # RESMI MATI. Encode (NVENC) hanya dibutuhkan job render.
 ENCODE_KINDS = ("render",)
-STOCK_BUDGET_SECONDS = int(_env("RG_STOCK_BUDGET_SECONDS", "600"))  # maks 10 menit
+# Batas tunggu stok per job (mas, 2026-12-06 12:51): sapu kandidat dibatasi
+# total detik ini sejak upaya create pertama; lewat -> job jatuh ke fallback
+# dengan alasan "fallback: stok" (render -> klien lanjut CPU; asr -> Groq).
+# Upaya yang sedang berjalan (pod terlanjur dibuat, menunggu SSH/probe)
+# dibiarkan selesai — yang dilarang adalah MEMULAI upaya baru sesudah batas.
+STOCK_BUDGET_SECONDS = int(_env("RG_STOCK_BUDGET_SECONDS", "90"))
+# Pengecualian PRE-WARM (mas, 2026-12-06 12:55): tidak ada user yang
+# menunggu, jadi pod pre-warm boleh berburu stok lebih lama — maks 5 menit.
+# Lewat itu pre-warm BATAL: tidak dihitung ke cap boot harian, tidak kena
+# cooldown (pod tidak pernah ada), ledger mencatat "stok-batal" biaya $0.
+PREWARM_STOCK_BUDGET_SECONDS = int(_env("RG_PREWARM_STOCK_BUDGET_SECONDS", "300"))
 
 
 def candidates_for(kind):
-    """Daftar kandidat GPU berurutan untuk satu jenis job: job encode
-    (render) memakai daftar TANPA 3090; jenis lain daftar lengkap."""
+    """Daftar kandidat GPU berurutan (termurah dulu) untuk satu jenis job,
+    dibangun dari katalog RunPod runtime (dispatcher/catalog.py): render ->
+    hanya model NVENC terverifikasi; jenis lain -> semua Community
+    VRAM >= MIN_ASR_VRAM_GB dalam batas harga, tanpa syarat NVENC."""
+    from . import catalog
     if kind in ENCODE_KINDS:
-        return GPU_CANDIDATES_ENCODE
-    return GPU_CANDIDATES_ASR
+        return catalog.render_candidates()
+    return catalog.asr_candidates()
 
 
 # Probe NVENC: pod yang gagal probe WAJIB sudah diterminasi dalam batas ini
