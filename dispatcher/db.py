@@ -75,13 +75,12 @@ with _lock:
                        # (atau s/d keputusan fallback stok). Baris prewarm
                        # ikut mencatat (batal-stok = +-budget prewarm 300).
                        ("stock_wait_s", "REAL DEFAULT 0"),
-<<<<<<< HEAD
                        # Batch render 1 sesi pod (Rubick): id batch
                        # dari header x-batch-id / params.batch_id.
-                       ("batch_id", "TEXT")):
-=======
+                       ("batch_id", "TEXT"),
+                       # Endpoint batal job (mas 2026-12-06 19:23): 1 = batal
+                       # diminta (preparing/running).
                        ("cancel_requested", "INTEGER DEFAULT 0")):
->>>>>>> d0d4af4 (feat(dispatcher): endpoint batal job POST /jobs/{id}/cancel — antre langsung cancelled, berjalan pod diterminasi + biaya tercatat, hanya pemilik (x-app) yang boleh (mas 19:23))
         if _col not in _existing:
             _db.execute(f"ALTER TABLE jobs ADD COLUMN {_col} {_ddl}")
     _db.commit()
