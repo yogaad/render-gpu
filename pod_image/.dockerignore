@@ -1,0 +1,4 @@
+# Konteks build = folder ini saja. Jauhkan artefak lokal dari image.
+__pycache__/
+*.pyc
+Dockerfile.verify
