@@ -67,3 +67,5 @@ Worker ytclip (saat aktivasi Tahap 1, perlu izin mas):
 
 Cron pengaman pod yatim (tiap 15 menit) memanggil `scripts/reaper.py`.
 Build/push image worker pod: `scripts/build-push.sh` (push menunggu token `ghcr` di aikeys).
+
+<!-- tes gerbang slot CI: commit remeh kedua, 2026-12-06 14:19:21 WIB -->
