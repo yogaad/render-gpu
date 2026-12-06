@@ -162,6 +162,11 @@ SECURE_MAX_PRICE_USD = float(_env("RG_SECURE_MAX_PRICE_USD", "0.50"))
 # kandidat Secure sebelum batas keras job (bukti lapangan 15:13: pod
 # A4500 hilang, wait_ssh membakar 150 dtk, Secure tak pernah dicoba).
 SECURE_COMMUNITY_SSH_CAP_SECONDS = int(_env("RG_SECURE_COMMUNITY_SSH_CAP_SECONDS", "45"))
+# Batas yang sama untuk upaya SECURE: pod Secure yang menggantung (bukti
+# lapangan 16:12: RTX 2000 Ada hidup 152 dtk tanpa pernah siap SSH, biaya
+# bash,0102) tidak boleh menghabiskan seluruh jendela — buruan harus sempat
+# mencoba kandidat Secure berikutnya sebelum batas keras.
+SECURE_SSH_CAP_SECONDS = int(_env("RG_SECURE_SSH_CAP_SECONDS", "60"))
 
 
 def candidates_for(kind, cloud="COMMUNITY"):

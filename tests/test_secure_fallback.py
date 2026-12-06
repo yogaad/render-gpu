@@ -201,3 +201,8 @@ def test_community_wait_ssh_capped_so_secure_is_reached(monkeypatch):
     assert comm_waits, "tidak ada wait_ssh Community"
     assert all(w <= config.SECURE_COMMUNITY_SSH_CAP_SECONDS
                for w in comm_waits)
+    # Upaya Secure sendiri juga dibatasi (bukti 16:12: RTX 2000 Ada
+    # menggantung 152 dtk): buruan harus sempat ke kandidat Secure berikut.
+    sec_waits = [w for c, w in _HangSession.waits if c == "SECURE"]
+    assert sec_waits, "tidak ada wait_ssh Secure"
+    assert all(w <= config.SECURE_SSH_CAP_SECONDS for w in sec_waits)

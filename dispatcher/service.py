@@ -322,6 +322,7 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
                 if _hunt_elapsed() > stock_budget_s:
                     break  # batas tunggu stok: jangan MULAI upaya baru
                 pod_id = None
+                s = None
                 try:
                     try:
                         pod_id = client().create_pod(
@@ -368,14 +369,17 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
                     ssh_timeout = 240
                     if hard_deadline is not None:
                         ssh_timeout = max(1, int(hard_deadline - time.time()))
-                    if (config.SECURE_FALLBACK_ENABLED
-                            and cloud == "COMMUNITY"):
-                        # Pod Community menggantung tidak boleh membakar
-                        # seluruh jendela: Secure di ekor daftar harus
-                        # sempat dicoba sebelum batas keras (mas 15:05).
+                    if config.SECURE_FALLBACK_ENABLED:
+                        # Pod yang menggantung tidak boleh membakar seluruh
+                        # jendela: Community 45 dtk (agar Secure sempat
+                        # dicoba), Secure 60 dtk (agar kandidat Secure
+                        # berikutnya sempat dicoba) — bukti lapangan 15:13
+                        # (A4500) & 16:12 (RTX 2000 Ada).
                         ssh_timeout = min(
                             ssh_timeout,
-                            config.SECURE_COMMUNITY_SSH_CAP_SECONDS)
+                            config.SECURE_COMMUNITY_SSH_CAP_SECONDS
+                            if cloud == "COMMUNITY"
+                            else config.SECURE_SSH_CAP_SECONDS)
                     try:
                         s.wait_ssh(timeout=ssh_timeout)
                     except Exception:
@@ -439,6 +443,16 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
                             client().terminate(pod_id)
                         except Exception:
                             pass
+                        if s is not None:
+                            # Pod sempat hidup lalu gagal (mis. menggantung
+                            # di wait_ssh sampai cap): umurnya tetap biaya
+                            # dan WAJIB tercatat di ledger job ini.
+                            try:
+                                life = s.lifetime_s()
+                            except Exception:
+                                life = 0.0
+                            wasted["lifetime_s"] += life
+                            wasted["cost_usd"] += life / 3600.0 * rate
                     break  # buat pod gagal (umumnya stok) -> kandidat berikutnya
             if _hunt_elapsed() > stock_budget_s:
                 break
