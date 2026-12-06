@@ -111,6 +111,12 @@ MAX_DAY_USD = float(_env("RG_MAX_DAY_USD", "0.50"))
 # lebih awal akan mematahkan ASR produksi ytclip yang sedang aktif.
 REQUIRE_X_APP = _env("RG_REQUIRE_X_APP", "0") == "1"
 
+# Validasi media SEBELUM pod dibuat (mas 2026-12-06 11:01): ffprobe jalan
+# di server/kontainer dispatcher pada semua jalur masuk media. Timeout
+# keras; ffprobe gagal/hang = penolakan 400, bukan kelolosan.
+FFPROBE_BIN = _env("RG_FFPROBE_BIN", "ffprobe")
+FFPROBE_TIMEOUT_S = float(_env("RG_FFPROBE_TIMEOUT", "10"))
+
 # BATAS UMUR POD per job: 15 menit (keputusan mas 2026-12-06). Dua lapis:
 # (a) dispatcher membatasi budget job ke nilai ini dan men-terminate paksa pod
 #     yang melewatinya; (b) watchdog DI DALAM pod men-DELETE pod-nya sendiri

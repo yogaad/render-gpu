@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from dispatcher import db
 from dispatcher.main import app
+from mediautil import audio_bytes
 
 
 def _wait_done(client, jid, timeout=30):
@@ -31,7 +32,7 @@ def test_health():
 
 def test_job_asr_flow(tmp_path):
     material = tmp_path / "chunk.flac"
-    material.write_bytes(b"fLaC-mock")
+    material.write_bytes(audio_bytes(20))
     with TestClient(app) as c:
         r = c.post("/jobs", json={"app": "ytclip", "kind": "asr",
                                   "material_path": str(material),
@@ -52,7 +53,7 @@ def test_job_validation(tmp_path):
 
 
 def test_transcription_sync_and_dedupe():
-    payload = b"fLaC-dedupe-test"
+    payload = audio_bytes(21)
     files = {"file": ("chunk.flac", io.BytesIO(payload), "audio/flac")}
     data = {"model": "whisper-large-v3-turbo", "response_format": "verbose_json",
             "timestamp_granularities[]": ["word", "segment"], "language": "id"}

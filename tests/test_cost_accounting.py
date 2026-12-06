@@ -22,6 +22,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from dispatcher import config, db, service
+from mediautil import audio_bytes
 from dispatcher.main import app
 from dispatcher.pod import MockSession
 
@@ -147,14 +148,14 @@ def _post_transcription(client, payload, headers=None):
 
 def test_x_app_missing_recorded_unknown_not_ytclip():
     with TestClient(app) as c:
-        r = _post_transcription(c, b"fLaC-xapp-lenient")
+        r = _post_transcription(c, audio_bytes(11))
         assert r.status_code == 200
     assert _latest_job_app() == "unknown"
 
 
 def test_x_app_header_recorded():
     with TestClient(app) as c:
-        r = _post_transcription(c, b"fLaC-xapp-header",
+        r = _post_transcription(c, audio_bytes(12),
                                 headers={"x-app": "orbquoted"})
         assert r.status_code == 200
     assert _latest_job_app() == "orbquoted"
@@ -163,10 +164,10 @@ def test_x_app_header_recorded():
 def test_x_app_enforced_only_when_switch_on(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "REQUIRE_X_APP", True)
     material = tmp_path / "bahan.flac"
-    material.write_bytes(b"fLaC-xapp-enforced")
+    material.write_bytes(audio_bytes(15))
     with TestClient(app) as c:
         # Endpoint sinkron tanpa x-app -> 400
-        r = _post_transcription(c, b"fLaC-xapp-enforced")
+        r = _post_transcription(c, audio_bytes(13))
         assert r.status_code == 400
         # POST /jobs tanpa app (body maupun header) -> 400
         r = c.post("/jobs", json={"kind": "asr",
@@ -177,7 +178,7 @@ def test_x_app_enforced_only_when_switch_on(tmp_path, monkeypatch):
                                   "material_path": str(material)})
         assert r.status_code == 201
         # Dengan header x-app -> diterima dan tercatat
-        r = _post_transcription(c, b"fLaC-xapp-enforced-ok",
+        r = _post_transcription(c, audio_bytes(14),
                                 headers={"x-app": "orbquoted"})
         assert r.status_code == 200
     assert _latest_job_app() == "orbquoted"

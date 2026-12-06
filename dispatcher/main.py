@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import os
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -26,7 +27,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from . import config, db, materials, service
+from . import config, db, materials, service, validate
 
 app = FastAPI(title="render-gpu dispatcher")
 
@@ -89,6 +90,10 @@ def create_job(body: dict, request: Request):
         material = str(materials.to_container_path(material))
         if not Path(material).exists():
             raise HTTPException(400, f"material_path tidak ada: {material}")
+        # Validasi ffprobe SEBELUM job dibuat (mas 2026-12-06 11:01):
+        # media valid + durasi > 0 + stream wajib terbaca, else 400 dan
+        # pod tidak akan pernah dinyalakan untuk berkas ini.
+        validate.validate_media(material, kind)
     if not material and not params.get("source_url"):
         raise HTTPException(400, "wajib material_path atau params.source_url")
     jid = db.new_job(_caller_app(request, body.get("app")), kind, params, material)
@@ -201,6 +206,19 @@ async def _transcribe(request: Request):
     if upload is None:
         raise HTTPException(400, "field 'file' wajib")
     raw = await upload.read()
+    # Validasi ffprobe atas bytes unggahan SEBELUM job/pod apa pun dibuat
+    # (mas 2026-12-06 11:01 — berkas bukan-media ditolak 400 di sini,
+    # bukan ketahuan belakangan di dalam pod yang terlanjur nyala).
+    _suffix = Path(getattr(upload, "filename", None) or "chunk").suffix
+    _fd, _tmpname = tempfile.mkstemp(prefix=".validate-", suffix=_suffix,
+                                     dir=config.DATA_DIR)
+    _tmp = Path(_tmpname)
+    try:
+        with os.fdopen(_fd, "wb") as _f:
+            _f.write(raw)
+        validate.validate_media(_tmp, "asr")
+    finally:
+        _tmp.unlink(missing_ok=True)
     model = form.get("model") or "whisper-large-v3-turbo"
     language = form.get("language")
     response_format = form.get("response_format") or "verbose_json"

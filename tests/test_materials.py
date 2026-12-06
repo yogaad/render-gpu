@@ -26,7 +26,9 @@ from fastapi.testclient import TestClient
 from dispatcher import config, db, materials, service
 from dispatcher.main import app
 
-PAYLOAD = b"\xab" * (2 * 1024 * 1024) + b"ekor-video"
+from mediautil import av_bytes
+
+PAYLOAD = av_bytes()  # media asli: validasi ffprobe dispatcher menuntut berkas sungguhan
 
 
 @pytest.fixture(autouse=True)
