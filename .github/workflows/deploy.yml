@@ -49,5 +49,8 @@ jobs:
           sudo docker compose logs --tail 50
           exit 1
 
-      - name: Bersihkan image lama
-        run: sudo docker image prune -f
+      - name: Bersihkan cache build & image lama (selalu jalan)
+        if: always()
+        run: |
+          sudo docker builder prune -f --filter until=24h
+          sudo docker image prune -f
