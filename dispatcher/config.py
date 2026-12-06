@@ -96,8 +96,20 @@ def candidates_for(kind):
 # 45 dtk (pod.py) menyisakan ruang untuk panggilan terminate API < 60 dtk.
 PROBE_TERMINATE_BUDGET_SECONDS = int(_env("RG_PROBE_TERMINATE_BUDGET_SECONDS", "60"))
 
-MAX_JOB_USD = float(_env("RG_MAX_JOB_USD", "0.50"))
-MAX_DAY_USD = float(_env("RG_MAX_DAY_USD", "1.00"))
+# Pagu biaya RESMI (mas, 2026-12-06): $0,30/job dan $0,50/hari. Penegakan
+# memakai akuntansi UMUR PENUH pod (create -> terminate terkonfirmasi) +
+# selisih saldo API - BUKAN jendela eksekusi pod_seconds (hasil trace biaya
+# 2026-12-06 10:20: angka lama mengecilkan biaya nyata). Env produksi
+# dispatcher.env diselaraskan ke nilai yang sama.
+MAX_JOB_USD = float(_env("RG_MAX_JOB_USD", "0.30"))
+MAX_DAY_USD = float(_env("RG_MAX_DAY_USD", "0.50"))
+
+# Penegakan header x-app (keputusan mas 2026-12-06 10:32): default "ytclip"
+# di endpoint sinkron DIHAPUS - pemanggil tanpa x-app dicatat "unknown".
+# Penolakan 400 hanya dinyalakan (RG_REQUIRE_X_APP=1) SETELAH semua
+# pemanggil produksi terverifikasi mengirim x-app-nya sendiri; menengakkan
+# lebih awal akan mematahkan ASR produksi ytclip yang sedang aktif.
+REQUIRE_X_APP = _env("RG_REQUIRE_X_APP", "0") == "1"
 
 # BATAS UMUR POD per job: 15 menit (keputusan mas 2026-12-06). Dua lapis:
 # (a) dispatcher membatasi budget job ke nilai ini dan men-terminate paksa pod

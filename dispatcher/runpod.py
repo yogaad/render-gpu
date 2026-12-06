@@ -85,6 +85,25 @@ class RestRunPod:
         except Exception:
             pass  # terminate bersifat best-effort; reaper cron jadi pengaman
 
+    def confirm_terminated(self, pod_id, timeout=30, interval=3.0):
+        """Tunggu sampai pod BENAR-BENAR hilang dari API (404 / tak terdaftar).
+
+        Akuntansi umur penuh pod (mas 2026-12-06 10:32) diukur sampai
+        terminate TERKONFIRMASI, bukan sampai perintah DELETE dikirim.
+        True = pod terkonfirmasi tiada; False = timeout (pod mungkin masih
+        hidup - reaper 15 menit tetap jadi pengaman)."""
+        deadline = time.time() + timeout
+        while True:
+            try:
+                pod = self.get_pod(pod_id)
+                if not pod or not pod.get("id"):
+                    return True
+            except Exception:
+                return True  # API menjawab 404/error -> pod sudah tidak ada
+            if time.time() >= deadline:
+                return False
+            time.sleep(interval)
+
     def balance(self):
         """Saldo via GraphQL `myself` (izin read key ini cukup). None bila gagal."""
         try:
@@ -168,6 +187,9 @@ class MockRunPod:
 
     def terminate(self, pod_id):
         self.pods.pop(pod_id, None)
+
+    def confirm_terminated(self, pod_id, timeout=30, interval=3.0):
+        return pod_id not in self.pods
 
     def balance(self):
         return 9.99

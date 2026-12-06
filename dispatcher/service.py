@@ -45,6 +45,11 @@ def _log_job(job, status, pod_seconds=0, cost=0.0, gpu=None, note=None, transfer
         "video_duration_s": duration, "gpu": gpu or job.get("gpu"),
         "pod_seconds": int(pod_seconds), "cost_usd": round(cost, 4),
         "status": status, "note": note,
+        # Akuntansi umur penuh pod (mas 2026-12-06 10:32): cost_usd di atas
+        # kini berbasis umur penuh; dua kolom ini pendampingnya di log.
+        "pod_lifetime_s": job.get("pod_lifetime_s"),
+        "balance_delta_usd": job.get("balance_delta_usd"),
+        "cost_source": job.get("cost_source"),
     }
     # Kecepatan transfer terukur WAJIB tercatat (keputusan mas): gabungan ukur sisi
     # dispatcher (scp) + sisi pod (tarik HTTP, dilaporkan worker di result._transfer).
@@ -146,6 +151,22 @@ def _job_budget_s(session):
     return min(cost_budget, float(config.POD_MAX_SECONDS))
 
 
+def _job_run_budget_s(session, turn_start):
+    """Sisa budget waktu untuk menjalankan job INI di pod yang SUDAH hidup.
+
+    Dua pagu, dihitung dari CREATE pod (akuntansi umur penuh, mas
+    2026-12-06 10:32) - bukan dari job mulai:
+    - pagu biaya job: detik tarif yang belum dibebankan sesi ini
+      (turn_start - billed_through_s sudah terbakar: boot, probe, jeda);
+    - pagu umur pod: POD_MAX_SECONDS - umur pod saat job mulai.
+    """
+    cost_budget_s = config.MAX_JOB_USD / max(session.rate, 0.01) * 3600
+    billed = getattr(session, "billed_through_s", 0.0)
+    remaining_cost = cost_budget_s - (turn_start - billed)
+    remaining_age = float(config.POD_MAX_SECONDS) - turn_start
+    return max(0.0, min(remaining_cost, remaining_age))
+
+
 def _start_session(first_job, dedicated=False):
     """Nyalakan pod mengikuti kebijakan stok GPU mas (2026-12-06 03:06).
 
@@ -233,14 +254,72 @@ def _start_session(first_job, dedicated=False):
                    f"{config.STOCK_BUDGET_SECONDS} dtk: {attempts[-6:]}")
 
 
+def _reconcile_session(s):
+    """Tutup buku satu sesi pod (akuntansi umur penuh, mas 2026-12-06 10:32).
+
+    Dipanggil SETELAH terminate terkonfirmasi:
+    - ekor umur pod (umur penuh - yang sudah dibebankan) dibebankan ke job
+      terakhir sesi, supaya JUMLAH cost semua job = tarif x umur penuh pod;
+    - saldo API dibaca lagi; selisih dari saldo sebelum pod dibuat
+      (balance_before) dibagikan pro-rata ke job-job sesi sebagai
+      balance_delta_usd (angka TERUKUR, terpisah dari estimasi tarif).
+      Bila saldo belum terposting (selisih tak tersedia), kolom dibiarkan
+      NULL - angka penegakan tetap estimasi tarif x umur penuh.
+    - satu entri rekonsiliasi ditulis ke cost log.
+    """
+    lifetime = s.lifetime_s()
+    tail = max(0.0, lifetime - s.billed_through_s)
+    jobs = []
+    for jid in s.served:
+        j = db.get_job(jid)
+        if j is not None:
+            jobs.append(j)
+    if jobs and tail > 0:
+        last = jobs[-1]
+        extra = tail / 3600.0 * s.rate
+        db.update_job(last["id"],
+                      cost_usd=(last.get("cost_usd") or 0) + extra,
+                      pod_lifetime_s=int(lifetime))
+        last["cost_usd"] = (last.get("cost_usd") or 0) + extra
+        last["pod_lifetime_s"] = int(lifetime)
+        s.billed_through_s = lifetime
+    bal_after = None
+    delta = None
+    try:
+        bal_after = client().balance()
+    except Exception:
+        bal_after = None
+    if s.balance_before is not None and bal_after is not None:
+        delta = s.balance_before - bal_after
+        total = sum((j.get("cost_usd") or 0) for j in jobs)
+        for j in jobs:
+            share = (delta * (j.get("cost_usd") or 0) / total) if total > 0 \
+                else (delta / len(jobs) if jobs else 0.0)
+            db.update_job(j["id"], balance_delta_usd=round(share, 6))
+    db.append_cost_log({
+        "job_id": s.pod_id, "app": "dispatcher", "kind": "session",
+        "video_duration_s": None, "gpu": s.gpu,
+        "pod_seconds": int(lifetime), "pod_lifetime_s": int(lifetime),
+        "cost_usd": round(lifetime / 3600.0 * s.rate, 4),
+        "balance_before_usd": s.balance_before,
+        "balance_after_usd": bal_after,
+        "balance_delta_usd": (round(delta, 6) if delta is not None else None),
+        "cost_source": "rate_x_lifetime_est",
+        "jobs": list(s.served), "terminated_confirmed": bool(s.terminated_confirmed),
+        "status": "session_end", "note": "reconcile",
+    })
+
+
 def _stop_session():
     global _session
-    if _session is not None:
-        try:
-            _session.terminate()
-        except Exception:
-            pass
+    s = _session
+    if s is not None:
         _session = None
+        try:
+            s.terminate_and_confirm()
+            _reconcile_session(s)
+        except Exception:
+            log.exception("rekonsiliasi sesi pod %s gagal", getattr(s, "pod_id", "?"))
     db.set_kv("session_pod", "")
 
 
@@ -296,32 +375,61 @@ def _process(job):
                 return
         session = _session
 
+    # Saldo yang dibaca di awal _process (SEBELUM _start_session membuat
+    # pod) menjadi patokan selisih saldo terukur untuk sesi baru ini.
+    if session is not None and getattr(session, "balance_before", None) is None:
+        session.balance_before = bal
+
     db.update_job(job["id"], status="running", pod_id=session.pod_id, gpu=session.gpu)
     turn_start = session.elapsed_s
-    budget_s = _job_budget_s(session)
+    budget_s = _job_run_budget_s(session, turn_start)
+    result, error = None, None
     try:
         result = session.run_job(db.get_job(job["id"]), budget_s)
-        pod_seconds = session.elapsed_s - turn_start
-        cost = pod_seconds / 3600.0 * session.rate
-        db.update_job(job["id"], status="done", result_json=json.dumps(result),
-                      cost_usd=cost, pod_seconds=int(pod_seconds), finished_at=time.time())
-        _log_job(db.get_job(job["id"]), "success", pod_seconds, cost,
-                 transfer=getattr(session, "last_transfer", None))
     except Exception as e:
-        pod_seconds = session.elapsed_s - turn_start
-        cost = pod_seconds / 3600.0 * session.rate
-        db.update_job(job["id"], status="fallback", error=str(e)[:500],
-                      cost_usd=cost, pod_seconds=int(pod_seconds), finished_at=time.time())
-        _log_job(db.get_job(job["id"]), "fallback", pod_seconds, cost, note="pod_error",
+        error = e
+    exec_seconds = session.elapsed_s - turn_start
+
+    # AKUNTANSI UMUR PENUH POD (mas 2026-12-06 10:32): cost_usd BUKAN lagi
+    # tarif x jendela eksekusi (pod_seconds). Pod khusus (render): SELURUH
+    # umur pod (create -> terminate TERKONFIRMASI) dibebankan ke job ini,
+    # dan selisih saldo API sebelum/sesudah dicatat sebagai balance_delta_usd
+    # job itu. Sesi bersama (asr): job dibebankan irisan umur sejak job
+    # sebelumnya selesai; ekor umur + pembagian selisih saldo ditutup oleh
+    # _reconcile_session saat sesi berhenti. Angka penegakan cap ($0,30/job,
+    # $0,50/hari) = estimasi tarif x umur penuh ini (cost_source), karena
+    # selisih saldo RunPod terposting berjeda (temuan trace 2026-12-06).
+    bal_after = None
+    if dedicated:
+        session.terminate_and_confirm()
+        lifetime_s = session.lifetime_s()
+        billable_s = lifetime_s
+        try:
+            bal_after = client().balance()
+        except Exception:
+            bal_after = None
+    else:
+        lifetime_s = session.elapsed_s
+        billable_s = lifetime_s - session.billed_through_s
+        session.billed_through_s = lifetime_s
+        session.served.append(job["id"])
+    cost = billable_s / 3600.0 * session.rate
+    bdelta = None
+    if dedicated and session.balance_before is not None and bal_after is not None:
+        bdelta = round(session.balance_before - bal_after, 6)
+    fields = dict(cost_usd=cost, pod_seconds=int(exec_seconds),
+                  pod_lifetime_s=int(lifetime_s), balance_delta_usd=bdelta,
+                  cost_source="rate_x_lifetime_est", finished_at=time.time())
+    if error is None:
+        db.update_job(job["id"], status="done", result_json=json.dumps(result), **fields)
+        _log_job(db.get_job(job["id"]), "success", exec_seconds, cost,
+                 transfer=getattr(session, "last_transfer", None))
+    else:
+        db.update_job(job["id"], status="fallback", error=str(error)[:500], **fields)
+        _log_job(db.get_job(job["id"]), "fallback", exec_seconds, cost, note="pod_error",
                  transfer=getattr(session, "last_transfer", None))
         if not dedicated:
             _stop_session()  # pod bersama bermasalah -> jangan dipakai job berikutnya
-    finally:
-        if dedicated and session is not None:
-            try:
-                session.terminate()  # pod render selalu diterminasi setelah job-nya
-            except Exception:
-                pass
     _cleanup_job_files(job)
 
 

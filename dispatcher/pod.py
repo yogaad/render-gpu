@@ -50,6 +50,13 @@ class PodSession:
         self.port = None
         self.user = "root"
         self.nvenc = None
+        # Akuntansi UMUR PENUH pod (mas 2026-12-06 10:32): biaya job dihitung
+        # dari create -> terminate terkonfirmasi, bukan jendela eksekusi.
+        self.billed_through_s = 0.0   # detik umur pod yang sudah dibebankan ke job-job sesi ini
+        self.balance_before = None    # saldo API tepat sebelum pod dibuat (diisi service)
+        self.served = []              # id job yang dilayani sesi ini, berurutan
+        self.terminated_at = None
+        self.terminated_confirmed = False
 
     @property
     def elapsed_s(self):
@@ -201,6 +208,29 @@ class PodSession:
     def terminate(self):
         self.client.terminate(self.pod_id)
 
+    def lifetime_s(self):
+        """Umur penuh pod: create -> terminate terkonfirmasi (atau sekarang
+        bila belum diterminasi)."""
+        return (self.terminated_at or time.time()) - self.started_at
+
+    def terminate_and_confirm(self, timeout=30):
+        """Terminate lalu TUNGGU konfirmasi API bahwa pod benar-benar hilang;
+        cap waktu konfirmasi menjadi akhir umur pod untuk akuntansi biaya."""
+        try:
+            self.client.terminate(self.pod_id)
+        except Exception:
+            pass
+        ok = True
+        fn = getattr(self.client, "confirm_terminated", None)
+        if fn is not None:
+            try:
+                ok = bool(fn(self.pod_id, timeout=timeout))
+            except Exception:
+                ok = False
+        self.terminated_confirmed = ok
+        self.terminated_at = time.time()
+        return self.terminated_at
+
 
 class MockSession:
     """Sesi pod palsu untuk tes: hasil dibuat lokal tanpa pod sungguhan."""
@@ -213,6 +243,11 @@ class MockSession:
         self.nvenc = True
         self.last_transfer = {"mode": "mock"}
         self.last_budget = None
+        self.billed_through_s = 0.0
+        self.balance_before = None
+        self.served = []
+        self.terminated_at = None
+        self.terminated_confirmed = False
 
     @property
     def elapsed_s(self):
@@ -242,3 +277,11 @@ class MockSession:
 
     def terminate(self):
         pass
+
+    def lifetime_s(self):
+        return (self.terminated_at or time.time()) - self.started_at
+
+    def terminate_and_confirm(self, timeout=30):
+        self.terminated_confirmed = True
+        self.terminated_at = time.time()
+        return self.terminated_at

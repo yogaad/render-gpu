@@ -17,6 +17,7 @@ Endpoint:
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import threading
 import time
@@ -29,7 +30,31 @@ from . import config, db, materials, service
 
 app = FastAPI(title="render-gpu dispatcher")
 
+log = logging.getLogger("dispatcher.main")
+
 _worker_started = False
+
+
+def _caller_app(request, body_app=None):
+    """Identitas pemanggil job: header `x-app` (atau field `app` di body).
+
+    Keputusan mas 2026-12-06 10:32: TIDAK ADA default lagi - dulu endpoint
+    sinkron melabeli semua pemanggil tanpa header sebagai "ytclip",
+    sehingga job orbquoted tercatat sebagai ytclip (temuan trace biaya).
+    Tanpa identitas: dicatat "unknown" + peringatan log. Penolakan 400
+    hanya bila RG_REQUIRE_X_APP=1, dan saklar itu hanya dinyalakan setelah
+    SEMUA pemanggil produksi terverifikasi mengirim x-app sendiri -
+    status gerbang 2026-12-06 10:32: ytclip & orbquoted BELUM mengirim,
+    jadi bawaannya longgar agar ASR produksi tidak patah.
+    """
+    app_name = request.headers.get("x-app") or body_app
+    if app_name:
+        return str(app_name)
+    if config.REQUIRE_X_APP:
+        raise HTTPException(400, "identitas pemanggil wajib: kirim header x-app")
+    log.warning("pemanggil tanpa x-app diterima sebagai 'unknown' "
+                "(penegakan RG_REQUIRE_X_APP belum aktif)")
+    return "unknown"
 
 
 @app.on_event("startup")
@@ -45,11 +70,13 @@ def health():
     return {"ok": True, "backend": config.RUNPOD_BACKEND, "executor": config.EXECUTOR,
             "transfer_mode": config.TRANSFER_MODE,
             "active_jobs": len(db.active_jobs()),
-            "spent_today_usd": round(db.spent_today_usd(), 4)}
+            "spent_today_usd": round(db.spent_today_usd(), 4),
+            "max_job_usd": config.MAX_JOB_USD, "max_day_usd": config.MAX_DAY_USD,
+            "require_x_app": config.REQUIRE_X_APP}
 
 
 @app.post("/jobs", status_code=201)
-def create_job(body: dict):
+def create_job(body: dict, request: Request):
     kind = body.get("kind")
     if kind not in ("asr", "render"):
         raise HTTPException(400, "kind harus 'asr' atau 'render' "
@@ -64,7 +91,7 @@ def create_job(body: dict):
             raise HTTPException(400, f"material_path tidak ada: {material}")
     if not material and not params.get("source_url"):
         raise HTTPException(400, "wajib material_path atau params.source_url")
-    jid = db.new_job(body.get("app", "unknown"), kind, params, material)
+    jid = db.new_job(_caller_app(request, body.get("app")), kind, params, material)
     return {"id": jid, "status": "queued"}
 
 
@@ -195,7 +222,7 @@ async def _transcribe(request: Request):
         params = {"language": language, "model": model,
                   "response_format": response_format,
                   "timestamp_granularities": granularities, "sync_asr": True}
-        jid = db.new_job(request.headers.get("x-app", "ytclip"), "asr", params,
+        jid = db.new_job(_caller_app(request), "asr", params,
                          str(material), dedupe_key=dedupe_key)
         job = db.get_job(jid)
     jid = job["id"]

@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS jobs (
   dedupe_key TEXT,
   cost_usd REAL DEFAULT 0,
   pod_seconds INTEGER DEFAULT 0,
+  pod_lifetime_s INTEGER DEFAULT 0,
+  balance_delta_usd REAL,
+  cost_source TEXT,
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL,
   finished_at REAL
@@ -52,6 +55,17 @@ def _conn():
 _db = _conn()
 with _lock:
     _db.executescript(SCHEMA)
+    _db.commit()
+    # Migrasi DB lama (keputusan mas 2026-12-06 10:32): kolom akuntansi umur
+    # penuh pod. cost_usd kini = estimasi tarif x UMUR PENUH pod (angka
+    # penegakan cap); balance_delta_usd = selisih saldo API terukur (boleh
+    # NULL bila belum terposting); cost_source menandai asal angka.
+    _existing = {r[1] for r in _db.execute("PRAGMA table_info(jobs)")}
+    for _col, _ddl in (("pod_lifetime_s", "INTEGER DEFAULT 0"),
+                       ("balance_delta_usd", "REAL"),
+                       ("cost_source", "TEXT")):
+        if _col not in _existing:
+            _db.execute(f"ALTER TABLE jobs ADD COLUMN {_col} {_ddl}")
     _db.commit()
 
 
