@@ -12,6 +12,9 @@
    Python); token tidak valid tetap 404.
 5. Worker pod model baru: tidak ada do_proses, render memakai koordinat
    crop dari server + irisan SRT per klip, konstanta preview cadangan ada.
+6. Kebijakan kandidat per jenis job (mas 2026-12-06 10:15): sesi render
+   TIDAK PERNAH mencoba 3090; sesi ASR boleh. Probe NVENC gagal -> pod
+   diterminasi lalu kandidat berikutnya dicoba (maks 2 host/GPU).
 """
 import importlib.util
 import re
@@ -173,3 +176,87 @@ def test_pod_worker_new_job_model(tmp_path, monkeypatch):
     vf_argv = [c for call in argv_calls for c in call if "subtitles=" in c]
     assert vf_argv and any("force_style='FontSize=" in c for c in vf_argv), \
         "filtergraph subtitle harus utuh (dengan quote force_style) dalam argv"
+
+
+# ---------------- 6. kebijakan kandidat + probe per jenis job ----------------
+
+class _FakeClient:
+    """Client RunPod palsu: mencatat GPU yang dicoba + pod yang diterminasi."""
+
+    def __init__(self, create_fn):
+        self.attempted = []
+        self.terminated = []
+        self._create_fn = create_fn
+
+    def create_pod(self, name, gpu):
+        self.attempted.append(gpu)
+        return self._create_fn(gpu)
+
+    def get_pod(self, pod_id):
+        return {}
+
+    def terminate(self, pod_id):
+        self.terminated.append(pod_id)
+
+
+def _patch_real_path(monkeypatch, client):
+    from dispatcher import config, service
+    monkeypatch.setattr(config, "EXECUTOR", "ssh")
+    monkeypatch.setattr(service, "_client", client)
+    return service
+
+
+def test_render_session_never_tries_3090(monkeypatch):
+    """Stok kosong total: sesi render mencoba 4 kandidat encode, BUKAN 3090."""
+    client = _FakeClient(lambda gpu: None)  # None = stok kosong
+    service = _patch_real_path(monkeypatch, client)
+    from dispatcher import config
+    monkeypatch.setattr(config, "STOCK_BUDGET_SECONDS", 1)
+    monkeypatch.setattr(service.time, "sleep", lambda *_: None)
+    with pytest.raises(Exception) as ei:
+        service._start_session({"kind": "render"}, dedicated=True)
+    assert "GPU_STOCK_EXHAUSTED" in str(ei.value)
+    assert "NVIDIA GeForce RTX 3090" not in client.attempted
+    assert client.attempted[0] == "NVIDIA RTX A5000"
+    assert set(client.attempted) == {g for g, _ in config.GPU_CANDIDATES_ENCODE}
+
+
+def test_asr_session_may_try_3090(monkeypatch):
+    """Job ASR murni tetap boleh jatuh ke 3090 (tidak butuh NVENC)."""
+    client = _FakeClient(lambda gpu: None)
+    service = _patch_real_path(monkeypatch, client)
+    from dispatcher import config
+    monkeypatch.setattr(config, "STOCK_BUDGET_SECONDS", 1)
+    monkeypatch.setattr(service.time, "sleep", lambda *_: None)
+    with pytest.raises(Exception) as ei:
+        service._start_session({"kind": "asr"}, dedicated=True)
+    assert "GPU_STOCK_EXHAUSTED" in str(ei.value)
+    assert "NVIDIA GeForce RTX 3090" in client.attempted
+
+
+def test_probe_fail_terminates_then_next_candidate(monkeypatch):
+    """Probe NVENC gagal di A5000 (2 host) -> keduanya diterminasi -> A4000 jalan."""
+    from dispatcher import service
+
+    probe_ok = {"NVIDIA RTX A5000": False, "NVIDIA RTX A4000": True}
+    terminated = []
+
+    class FakeSession:
+        def __init__(self, client, pod_id, gpu, rate):
+            self.pod_id, self.gpu = pod_id, gpu
+
+        def wait_ssh(self, timeout=None):
+            pass
+
+        def probe_nvenc(self):
+            return probe_ok[self.gpu]
+
+        def terminate(self):
+            terminated.append(self.gpu)
+
+    client = _FakeClient(lambda gpu: f"pod-{gpu}")
+    _patch_real_path(monkeypatch, client)
+    monkeypatch.setattr(service, "PodSession", FakeSession)
+    s = service._start_session({"kind": "render"}, dedicated=True)
+    assert s.gpu == "NVIDIA RTX A4000"
+    assert terminated == ["NVIDIA RTX A5000", "NVIDIA RTX A5000"]

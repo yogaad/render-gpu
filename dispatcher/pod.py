@@ -96,10 +96,13 @@ class PodSession:
                  "pip install -q faster-whisper nvidia-cublas-cu12 nvidia-cudnn-cu12", timeout=600)
 
     def probe_nvenc(self):
-        """NVENC tidak dijamin di Community Cloud (host 3090 benchmark gagal) -> tes encode nyata."""
+        """NVENC tidak dijamin di Community Cloud (host 3090 benchmark gagal) -> tes encode nyata.
+
+        Timeout 45 dtk: sisakan ruang agar pod yang gagal SUDAH diterminasi
+        <60 dtk sejak probe mulai (keputusan mas 2026-12-06 10:15)."""
         cmd = ("ffmpeg -hide_banner -v error -f lavfi -i testsrc=duration=1:size=256x256:rate=5 "
                "-c:v h264_nvenc -f null - && echo NVENC_OK || echo NVENC_FAIL")
-        r = self.ssh(cmd, timeout=60, check=False)
+        r = self.ssh(cmd, timeout=45, check=False)
         self.nvenc = "NVENC_OK" in (r.stdout or "")
         return self.nvenc
 

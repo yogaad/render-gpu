@@ -117,6 +117,15 @@ def test_gpu_candidate_order():
                    "NVIDIA RTX 4000 Ada Generation", "NVIDIA GeForce RTX 3090"]
     assert config.STOCK_BUDGET_SECONDS == 600
     assert config.ENCODE_KINDS == ("render",)  # 'proses' pensiun; ASR tak butuh NVENC
+    # Keputusan mas 2026-12-06 10:15: kandidat per jenis job — render TANPA
+    # 3090 (NVENC gagal di 3 host Community), ASR tetap lengkap berurutan.
+    enc = [g for g, _ in config.candidates_for("render")]
+    assert enc == ["NVIDIA RTX A5000", "NVIDIA RTX A4000", "NVIDIA RTX A4500",
+                   "NVIDIA RTX 4000 Ada Generation"]
+    assert "NVIDIA GeForce RTX 3090" not in enc
+    asr = [g for g, _ in config.candidates_for("asr")]
+    assert asr == ids
+    assert config.PROBE_TERMINATE_BUDGET_SECONDS == 60
 
 
 def test_cost_log_written():

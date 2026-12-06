@@ -51,13 +51,28 @@ CONTAINER_DISK_GB = int(_env("RG_CONTAINER_DISK_GB", "20"))
 # tidak. Menunggu stok gratis (pod belum nyala) tapi total tunggu/retry dibatasi
 # STOCK_BUDGET_SECONDS, lalu job jatuh ke fallback. Tarif = Community teramati
 # 2026-12-06; tarif aktual dari respons API (costPerHr) menimpa nilai ini bila ada.
-GPU_CANDIDATES = [
+# Kandidat per jenis job (keputusan mas 2026-12-06 10:15): job ENCODE
+# (render) TIDAK BOLEH memakai RTX 3090 sama sekali — NVENC gagal di 3 host
+# 3090 Community semalam (libnvidia-encode tidak diekspos host). Dispatcher
+# memang hanya membuat pod Community (runpod.py: cloud="COMMUNITY"), dan
+# kebijakan ini ditulis per MODEL GPU sehingga 3090 Secure pun ikut tersisih
+# dari render sampai mas memutuskan lain. Job ASR murni tetap boleh 3090
+# (tidak butuh NVENC).
+GPU_CANDIDATES_ASR = [
     ("NVIDIA RTX A5000", 0.16),
     ("NVIDIA RTX A4000", 0.16),
     ("NVIDIA RTX A4500", 0.20),
     ("NVIDIA RTX 4000 Ada Generation", 0.20),
     ("NVIDIA GeForce RTX 3090", 0.22),
 ]
+GPU_CANDIDATES_ENCODE = [
+    ("NVIDIA RTX A5000", 0.16),
+    ("NVIDIA RTX A4000", 0.16),
+    ("NVIDIA RTX A4500", 0.20),
+    ("NVIDIA RTX 4000 Ada Generation", 0.20),
+]
+# Nama lama dipertahankan (= daftar ASR, paling lengkap) demi kompatibilitas.
+GPU_CANDIDATES = GPU_CANDIDATES_ASR
 GPU_PRIMARY = GPU_CANDIDATES[0][0]
 GPU_PRIMARY_RATE = GPU_CANDIDATES[0][1]
 # Model job resmi (mas, 2026-12-06): hanya "asr" (bahan AUDIO saja, pod hanya
@@ -66,6 +81,20 @@ GPU_PRIMARY_RATE = GPU_CANDIDATES[0][1]
 # RESMI MATI. Encode (NVENC) hanya dibutuhkan job render.
 ENCODE_KINDS = ("render",)
 STOCK_BUDGET_SECONDS = int(_env("RG_STOCK_BUDGET_SECONDS", "600"))  # maks 10 menit
+
+
+def candidates_for(kind):
+    """Daftar kandidat GPU berurutan untuk satu jenis job: job encode
+    (render) memakai daftar TANPA 3090; jenis lain daftar lengkap."""
+    if kind in ENCODE_KINDS:
+        return GPU_CANDIDATES_ENCODE
+    return GPU_CANDIDATES_ASR
+
+
+# Probe NVENC: pod yang gagal probe WAJIB sudah diterminasi dalam batas ini
+# sejak probe dimulai (keputusan mas 2026-12-06 10:15). Timeout probe SSH
+# 45 dtk (pod.py) menyisakan ruang untuk panggilan terminate API < 60 dtk.
+PROBE_TERMINATE_BUDGET_SECONDS = int(_env("RG_PROBE_TERMINATE_BUDGET_SECONDS", "60"))
 
 MAX_JOB_USD = float(_env("RG_MAX_JOB_USD", "0.50"))
 MAX_DAY_USD = float(_env("RG_MAX_DAY_USD", "1.00"))

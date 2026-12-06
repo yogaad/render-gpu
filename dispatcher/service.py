@@ -149,7 +149,8 @@ def _job_budget_s(session):
 def _start_session(first_job, dedicated=False):
     """Nyalakan pod mengikuti kebijakan stok GPU mas (2026-12-06 03:06).
 
-    Kandidat dicoba BERURUTAN (A5000 -> A4000 -> A4500 -> 4000 Ada -> 3090).
+    Kandidat dicoba BERURUTAN per jenis job (config.candidates_for):
+    render/encode TANPA 3090 (keputusan mas 2026-12-06 10:15), ASR lengkap.
     Job encode (render) WAJIB lolos probe NVENC nyata di pod; host yang
     gagal probe diterminasi lalu kandidat berikutnya dicoba (maks 2 host/GPU).
     Job ASR murni tidak butuh probe. Total tunggu/retry stok dibatasi
@@ -169,7 +170,7 @@ def _start_session(first_job, dedicated=False):
     deadline = time.time() + config.STOCK_BUDGET_SECONDS
     attempts = []
     while time.time() < deadline:
-        for gpu, rate in config.GPU_CANDIDATES:
+        for gpu, rate in config.candidates_for(first_job["kind"]):
             if time.time() >= deadline:
                 break
             probe_fails = 0
@@ -195,11 +196,24 @@ def _start_session(first_job, dedicated=False):
                     s.wait_ssh(timeout=max(30, min(240, int(deadline - time.time()))))
                     if config.POD_BOOTSTRAP:
                         s.bootstrap()
-                    if needs_encode and not s.probe_nvenc():
-                        attempts.append(f"{gpu}: probe NVENC gagal di host")
-                        s.terminate()
-                        probe_fails += 1
-                        continue
+                    if needs_encode:
+                        probe_t0 = time.time()
+                        if not s.probe_nvenc():
+                            s.terminate()
+                            probe_elapsed = time.time() - probe_t0
+                            # Keputusan mas 2026-12-06 10:15: pod gagal
+                            # probe harus MATI <60 dtk sejak probe mulai;
+                            # waktunya dicatat di log dispatcher + attempts.
+                            log.warning(
+                                "probe NVENC gagal (%s, pod %s): pod "
+                                "diterminasi %.1f dtk setelah probe mulai "
+                                "(batas %d dtk)", gpu, pod_id, probe_elapsed,
+                                config.PROBE_TERMINATE_BUDGET_SECONDS)
+                            attempts.append(
+                                f"{gpu}: probe NVENC gagal di host "
+                                f"(terminasi {probe_elapsed:.0f} dtk)")
+                            probe_fails += 1
+                            continue
                     if not dedicated:
                         _session = s
                         db.set_kv("session_pod", pod_id)
