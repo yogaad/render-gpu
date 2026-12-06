@@ -20,6 +20,8 @@ log = logging.getLogger("dispatcher.service")
 
 _client = None
 _session = None  # PodSession | MockSession | None
+_prewarm_req = None  # dict {app, ledger_id, requested_at} | None: permintaan
+                     # pre-warm yang belum jadi pod (diproses run_loop)
 
 
 def client():
@@ -296,6 +298,11 @@ def _reconcile_session(s):
             share = (delta * (j.get("cost_usd") or 0) / total) if total > 0 \
                 else (delta / len(jobs) if jobs else 0.0)
             db.update_job(j["id"], balance_delta_usd=round(share, 6))
+    # Baris ledger PRE-WARM sesi ini (bila ada): job memakai pod -> consumed
+    # (biaya 0, umur pod sudah dibebankan ke job); yatim -> seluruh umur
+    # pod dibebankan ke baris ledger agar mengurangi cap harian.
+    if getattr(s, "prewarm_ledger_id", None):
+        _settle_prewarm_ledger(s, consumed=bool(jobs))
     db.append_cost_log({
         "job_id": s.pod_id, "app": "dispatcher", "kind": "session",
         "video_duration_s": None, "gpu": s.gpu,
@@ -306,7 +313,9 @@ def _reconcile_session(s):
         "balance_delta_usd": (round(delta, 6) if delta is not None else None),
         "cost_source": "rate_x_lifetime_est",
         "jobs": list(s.served), "terminated_confirmed": bool(s.terminated_confirmed),
-        "status": "session_end", "note": "reconcile",
+        "status": "session_end",
+        "note": ("prewarm_orphan" if getattr(s, "is_prewarm", False) and not jobs
+                 else "reconcile"),
     })
 
 
@@ -321,6 +330,198 @@ def _stop_session():
         except Exception:
             log.exception("rekonsiliasi sesi pod %s gagal", getattr(s, "pod_id", "?"))
     db.set_kv("session_pod", "")
+
+
+# ---------------- PRE-WARM (mas, 2026-12-06 11:52) ----------------
+# ytclip memanggil POST /prewarm saat user membuka halaman pilih momen:
+# satu pod boot LEBIH DULU dan menunggu job, supaya job berikutnya tidak
+# membayar waktu boot. Pod pre-warm adalah SESI BERSAMA biasa (queue.db,
+# costing umur penuh, watchdog + POD_MAX_SECONDS tetap berlaku) yang
+# dibedakan oleh atribut is_prewarm + baris ledger kind="prewarm":
+# - job datang -> memakai pod hangat ini (asr lewat jalur sesi bersama;
+#   render MENGADOPSI-nya sebagai pod khususnya) — jam anggaran job memang
+#   mulai saat pod create, jadi masa tunggu hangat terbawa ke biaya job;
+# - tidak ada job dalam PREWARM_IDLE_SECONDS (bawaan 180 dtk sejak pod
+#   SIAP) -> pod diterminasi dan SELURUH umur pod dibebankan ke baris
+#   ledger prewarm itu (status "expired") sehingga ikut mengurangi cap
+#   harian lewat spent_today_usd() — tidak ada pod berbayar tak tercatat.
+
+def _session_prewarm_pending(s):
+    """True bila sesi ini pod pre-warm yang BELUM dipakai job apa pun dan
+    jendela tunggu hangatnya belum lewat."""
+    return (s is not None and getattr(s, "is_prewarm", False)
+            and not getattr(s, "served", None)
+            and time.time() < getattr(s, "prewarm_deadline", 0.0))
+
+
+def _settle_prewarm_ledger(s, consumed):
+    """Tutup baris ledger prewarm milik sesi s. consumed=True: ada job yang
+    memakai pod -> biaya umur pod sudah dibebankan ke job-job itu lewat
+    akuntansi biasa, baris ledger berbiaya 0. consumed=False (yatim):
+    seluruh umur pod x tarif dibebankan ke baris ini."""
+    lid = getattr(s, "prewarm_ledger_id", None)
+    if not lid:
+        return
+    row = db.get_job(lid)
+    if row is None or row["status"] != "prewarm":
+        return
+    lifetime = s.lifetime_s()
+    if consumed:
+        db.update_job(lid, status="done", finished_at=time.time(),
+                      pod_id=s.pod_id, gpu=s.gpu,
+                      pod_lifetime_s=int(lifetime), cost_usd=0.0,
+                      cost_source="prewarm_consumed")
+        db.prewarm_stat_used()
+    else:
+        db.update_job(lid, status="expired", finished_at=time.time(),
+                      pod_id=s.pod_id, gpu=s.gpu,
+                      pod_lifetime_s=int(lifetime),
+                      cost_usd=lifetime / 3600.0 * s.rate,
+                      cost_source="rate_x_lifetime_est",
+                      error="prewarm yatim: tidak ada job dalam "
+                            f"{config.PREWARM_IDLE_SECONDS} dtk")
+        db.prewarm_stat_wasted()
+        # COOLDOWN (mas 2026-12-06 12:01): pre-warm terbuang -> jeda
+        # minimum sebelum pre-warm berikutnya boleh boot. Persisten di kv
+        # agar tetap berlaku walau dispatcher restart.
+        db.set_kv("prewarm_cooldown_until",
+                  str(time.time() + config.PREWARM_COOLDOWN_SECONDS))
+        log.info("prewarm yatim %s: cooldown %d dtk dimulai",
+                 s.pod_id, config.PREWARM_COOLDOWN_SECONDS)
+
+
+def _supersede_prewarm_req(note):
+    """Permintaan pre-warm kalah oleh job yang boot pod-nya sendiri (job
+    tiba sebelum pod pre-warm sempat dinyalakan): tidak ada pod khusus
+    pre-warm yang pernah hidup -> baris ledger ditutup berbiaya 0."""
+    global _prewarm_req
+    if _prewarm_req is None:
+        return
+    lid = _prewarm_req.get("ledger_id")
+    _prewarm_req = None
+    if lid:
+        row = db.get_job(lid)
+        if row is not None and row["status"] == "prewarm":
+            db.update_job(lid, status="done", finished_at=time.time(),
+                          cost_usd=0.0, cost_source="prewarm_superseded",
+                          error=note)
+
+
+def _cooldown_remaining_s():
+    """Sisa cooldown pre-warm (detik) dari kv persisten; 0 bila tidak ada."""
+    raw = db.get_kv("prewarm_cooldown_until")
+    if not raw:
+        return 0
+    try:
+        return max(0, int(float(raw) - time.time()))
+    except ValueError:
+        return 0
+
+
+def request_prewarm(app_name):
+    """Catat permintaan pre-warm (dipanggil endpoint; boot-nya dikerjakan
+    run_loop agar manajemen sesi tetap satu utas). Mengembalikan dict
+    status untuk respons endpoint."""
+    global _prewarm_req
+    if _session is not None:
+        return {"status": "warm", "existing": True, **_prewarm_view(_session)}
+    if _prewarm_req is not None:
+        return {"status": "warming", "existing": True,
+                "app": _prewarm_req["app"]}
+    cd = _cooldown_remaining_s()
+    if cd > 0:
+        # Cooldown sesudah pre-warm terbuang: TANPA boot, sebut sisa detik.
+        return {"status": "cooldown", "cooldown_remaining_s": cd,
+                "detail": f"cooldown prewarm: pre-warm sebelumnya terbuang; "
+                          f"boot berikutnya boleh dalam {cd} detik"}
+    stats = db.prewarm_stats()
+    if stats["booted"] >= config.PREWARM_DAILY_MAX:
+        return {"status": "refused", "reason": "prewarm_daily_cap",
+                "prewarm_booted_today": stats["booted"],
+                "prewarm_daily_max": config.PREWARM_DAILY_MAX,
+                "detail": f"cap prewarm harian tercapai: {stats['booted']}/"
+                          f"{config.PREWARM_DAILY_MAX} hari ini (WIB)"}
+    if db.spent_today_usd() >= config.MAX_DAY_USD:
+        return {"status": "refused", "reason": "daily_cap",
+                "detail": f"batas biaya harian ${config.MAX_DAY_USD} tercapai"}
+    lid = db.new_job(app_name, "prewarm",
+                     {"prewarm": True, "idle_seconds": config.PREWARM_IDLE_SECONDS},
+                     status="prewarm")
+    _prewarm_req = {"app": app_name, "ledger_id": lid, "requested_at": time.time()}
+    log.info("prewarm diminta oleh %s (ledger %s)", app_name, lid)
+    return {"status": "warming", "existing": False, "app": app_name}
+
+
+def _prewarm_view(s):
+    view = {"pod_id": s.pod_id, "gpu": s.gpu,
+            "age_s": int(getattr(s, "elapsed_s", 0))}
+    if getattr(s, "is_prewarm", False):
+        view["app"] = getattr(s, "prewarm_app", None)
+        view["idle_expires_in_s"] = max(
+            0, int(getattr(s, "prewarm_deadline", 0) - time.time()))
+    return view
+
+
+def prewarm_status():
+    view = {"cooldown_remaining_s": _cooldown_remaining_s(),
+            "today": db.prewarm_stats(),
+            "daily_max": config.PREWARM_DAILY_MAX}
+    if _session is not None:
+        return {"status": "warm", **_prewarm_view(_session), **view}
+    if _prewarm_req is not None:
+        return {"status": "warming", "app": _prewarm_req["app"], **view}
+    return {"status": "none", **view}
+
+
+def _start_prewarm_session():
+    """Nyalakan pod pre-warm (dipanggil run_loop saat antrean kosong).
+    Pod diboot dengan kandidat ENCODE + probe NVENC (pseudo-job render)
+    supaya sah dipakai job asr MAUPUN render berikutnya."""
+    global _prewarm_req
+    req = _prewarm_req
+    if req is None:
+        return
+    lid = req.get("ledger_id")
+    if db.prewarm_stats()["booted"] >= config.PREWARM_DAILY_MAX:
+        _prewarm_req = None
+        if lid:
+            db.update_job(lid, status="failed", finished_at=time.time(),
+                          error="cap prewarm harian tercapai sebelum boot")
+        return
+    if db.spent_today_usd() >= config.MAX_DAY_USD:
+        _prewarm_req = None
+        if lid:
+            db.update_job(lid, status="failed", finished_at=time.time(),
+                          error="batas biaya harian tercapai sebelum boot prewarm")
+        return
+    bal = client().balance()
+    if bal is not None and bal < 0.05:
+        _prewarm_req = None
+        if lid:
+            db.update_job(lid, status="failed", finished_at=time.time(),
+                          error=f"saldo RunPod terlalu rendah (${bal:.2f})")
+        return
+    try:
+        s = _start_session({"kind": "render"})
+    except Exception as e:
+        _prewarm_req = None
+        if lid:
+            db.update_job(lid, status="failed", finished_at=time.time(),
+                          error=f"boot prewarm gagal: {str(e)[:300]}")
+        log.warning("boot prewarm gagal: %s", str(e)[:200])
+        return
+    s.is_prewarm = True
+    s.prewarm_app = req["app"]
+    s.prewarm_ledger_id = lid
+    s.prewarm_deadline = time.time() + config.PREWARM_IDLE_SECONDS
+    db.prewarm_stat_boot()
+    if getattr(s, "balance_before", None) is None:
+        s.balance_before = bal
+    if lid:
+        db.update_job(lid, pod_id=s.pod_id, gpu=s.gpu)
+    _prewarm_req = None
+    log.info("prewarm: pod %s (%s) hangat, menunggu job s/d %d dtk",
+             s.pod_id, s.gpu, config.PREWARM_IDLE_SECONDS)
 
 
 def _process(job):
@@ -353,16 +554,29 @@ def _process(job):
                  _session.pod_id, config.POD_MAX_SECONDS)
         _stop_session()
     if dedicated:
-        if _session is not None:
-            _stop_session()
-        try:
-            session = _start_session(job, dedicated=True)
-        except PodError as e:
-            note = "gpu_stock_exhausted" if "GPU_STOCK_EXHAUSTED" in str(e) else "pod_start_failed"
-            db.update_job(job["id"], status="fallback", error=str(e), finished_at=time.time())
-            _log_job(job, "fallback", note=note)
-            _cleanup_job_files(job)
-            return
+        if _session_prewarm_pending(_session):
+            # ADOPSI pod pre-warm (mas 2026-12-06 11:52): job render memakai
+            # pod hangat TANPA boot baru. Pod ini diboot dengan kandidat
+            # encode + probe NVENC, jadi sah untuk render; seluruh umur pod
+            # (termasuk masa tunggu hangat) dibebankan ke job ini oleh
+            # akuntansi pod khusus di bawah, dan ledger prewarm ditutup
+            # sebagai consumed.
+            session = _session
+            _session = None
+            log.info("job %s mengadopsi pod prewarm %s (tanpa boot baru)",
+                     job["id"], session.pod_id)
+        else:
+            if _session is not None:
+                _stop_session()
+            _supersede_prewarm_req("kalah oleh job render yang boot pod khusus")
+            try:
+                session = _start_session(job, dedicated=True)
+            except PodError as e:
+                note = "gpu_stock_exhausted" if "GPU_STOCK_EXHAUSTED" in str(e) else "pod_start_failed"
+                db.update_job(job["id"], status="fallback", error=str(e), finished_at=time.time())
+                _log_job(job, "fallback", note=note)
+                _cleanup_job_files(job)
+                return
     else:
         if _session is None:
             try:
@@ -373,6 +587,7 @@ def _process(job):
                 _log_job(job, "fallback", note=note)
                 _cleanup_job_files(job)
                 return
+            _supersede_prewarm_req("kalah oleh job yang boot pod sendiri")
         session = _session
 
     # Saldo yang dibaca di awal _process (SEBELUM _start_session membuat
@@ -408,6 +623,11 @@ def _process(job):
             bal_after = client().balance()
         except Exception:
             bal_after = None
+        if getattr(session, "prewarm_ledger_id", None):
+            # Pod khusus ini pod pre-warm yang diadopsi: umur penuhnya sudah
+            # dibebankan ke job ini -> ledger prewarm consumed (biaya 0).
+            _settle_prewarm_ledger(session, consumed=True)
+            db.set_kv("session_pod", "")
     else:
         lifetime_s = session.elapsed_s
         billable_s = lifetime_s - session.billed_through_s
@@ -435,6 +655,10 @@ def _process(job):
 
 def run_loop():
     db.requeue_stale()
+    # Baris ledger prewarm sisa proses sebelumnya (crash/restart): pod-nya
+    # ditangani jalur session_pod basi di bawah / reaper; barisnya ditutup
+    # agar tidak menggantung berstatus "prewarm" selamanya.
+    db.expire_stale_prewarm()
     stale_pod = db.get_kv("session_pod")
     if stale_pod:  # pod sisa sesi sebelumnya (crash) -> terminasi; sisanya urusan reaper
         try:
@@ -447,7 +671,14 @@ def run_loop():
             job = db.next_queued_job()
             if job is None:
                 if _session is not None:
+                    if _session_prewarm_pending(_session):
+                        # Pod pre-warm masih dalam jendela tunggu hangat:
+                        # JANGAN diterminasi walau antrean kosong.
+                        time.sleep(2)
+                        continue
                     _stop_session()  # antrean kosong -> terminate sekarang (tanpa idle)
+                elif _prewarm_req is not None:
+                    _start_prewarm_session()  # boot pod pre-warm (antrean kosong)
                 time.sleep(2)
                 continue
             if job["status"] == "preparing" or (job.get("params_json") and

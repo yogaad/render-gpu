@@ -125,6 +125,22 @@ FFPROBE_TIMEOUT_S = float(_env("RG_FFPROBE_TIMEOUT", "10"))
 #     RG_POD_MAX_SECONDS saat pod dibuat.
 POD_MAX_SECONDS = int(_env("RG_POD_MAX_SECONDS", "900"))
 
+# PRE-WARM (mas, 2026-12-06 11:52): ytclip memanggil POST /prewarm saat user
+# membuka halaman pilih momen -> 1 pod boot lebih dulu dan MENUNGGU job.
+# Bila tidak ada job yang memakai pod itu dalam jendela ini, pod diterminasi
+# otomatis dan biayanya tetap tercatat sebagai baris ledger "prewarm" di
+# queue.db (mengurangi cap harian — tidak ada pod berbayar yang tak tercatat).
+# Maks 1 pod pre-warm: panggilan berikutnya saat pod hangat = no-op.
+PREWARM_IDLE_SECONDS = int(_env("RG_PREWARM_IDLE_SECONDS", "180"))
+# Cooldown sesudah pre-warm TERBUANG (pod mati tanpa job, tambahan mas
+# 2026-12-06 12:01): pre-warm berikutnya baru boleh boot setelah jeda ini;
+# panggilan selama cooldown ditolak dengan sisa detik, tanpa boot.
+PREWARM_COOLDOWN_SECONDS = int(_env("RG_PREWARM_COOLDOWN_SECONDS", "600"))
+# Cap pre-warm per hari WIB (tambahan mas 2026-12-06 12:01): panggilan
+# ke-(cap+1) ditolak dengan alasan, tanpa boot. Penghitung terpakai vs
+# terbuang per hari tersimpan persisten di queue.db (tabel prewarm_stats).
+PREWARM_DAILY_MAX = int(_env("RG_PREWARM_DAILY_MAX", "10"))
+
 # Mode penyajian unduhan /f/{token}:
 # - "python" (bawaan): FileResponse uvicorn men-streaming dari path asli.
 # - "xaccel": dispatcher hanya memeriksa token lalu membalas header
