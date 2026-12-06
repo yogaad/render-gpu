@@ -26,3 +26,12 @@ tulis-tangan di kode.
 
 ## Verifikasi produksi
 Sesudah deploy: `curl 127.0.0.1:47210/health` → version == `git log origin/master -1 --format=%h`.
+
+## Catatan sudo (penting)
+Langkah build/up memakai `sudo docker compose ...`; sudo membuang env
+shell (env_reset) sehingga APP_* dari $GITHUB_ENV TIDAK sampai ke
+compose. Karena itu kedua perintah memakai
+`sudo --preserve-env=APP_VERSION,APP_COMMIT_URL,APP_COMMIT_MESSAGE,APP_DEPLOYED_AT`
+(terverifikasi di server: tanpa preserve var hilang, dengan preserve
+lolos). Deploy pertama fitur ini (1dc2188) terlanjur jalan tanpa
+preserve -> field tampil null sampai deploy perbaikan ini live.
