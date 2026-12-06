@@ -18,7 +18,7 @@ jobs:
   deploy:
     if: github.ref == 'refs/heads/master'
     runs-on: [self-hosted, render-gpu]
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -29,6 +29,37 @@ jobs:
           git fetch origin master
           git checkout master
           git merge --ff-only "$GITHUB_SHA"
+
+      - name: Gerbang slot 30 menit per repo
+        run: |
+          STAMP_FILE=/home/imeijistudio/exort/deploy-stamp/render-gpu
+          QLOG=/home/imeijistudio/exort/deploy-queue.log
+          mkdir -p /home/imeijistudio/exort/deploy-stamp
+          last=0
+          if [ -f "$STAMP_FILE" ]; then
+            last=$(tr -dc '0-9' < "$STAMP_FILE" | head -c 12)
+            [ -n "$last" ] || last=0
+          fi
+          now=$(date +%s)
+          sisa=$((1800 - (now - last)))
+          if [ "$last" -gt 0 ] && [ "$sisa" -gt 0 ]; then
+            echo "[gerbang-slot] $(date '+%F %T %Z') render-gpu menunggu slot 30 mnt: sisa ${sisa} dtk (deploy sukses terakhir $(date -d "@$last" '+%F %T %Z'))" >> "$QLOG" 2>/dev/null || true
+            n=0
+            while [ "$sisa" -gt 0 ]; do
+              echo "Gerbang slot 30 mnt render-gpu: sisa tunggu ${sisa} dtk; slot terbuka $(date -d "@$((last + 1800))" '+%T %Z')."
+              langkah=60
+              [ "$sisa" -lt 60 ] && langkah=$sisa
+              sleep "$langkah"
+              now=$(date +%s)
+              sisa=$((1800 - (now - last)))
+              n=$((n + 1))
+              if [ $((n % 5)) -eq 0 ] && [ "$sisa" -gt 0 ]; then
+                echo "[gerbang-slot] $(date '+%F %T %Z') render-gpu masih menunggu slot: sisa ${sisa} dtk" >> "$QLOG" 2>/dev/null || true
+              fi
+            done
+            echo "[gerbang-slot] $(date '+%F %T %Z') render-gpu slot terbuka, deploy dilanjutkan" >> "$QLOG" 2>/dev/null || true
+          fi
+          echo "Gerbang slot lolos untuk render-gpu pada $(date '+%F %T %Z')."
 
       - name: Build + deploy (antre global)
         run: |
@@ -47,6 +78,8 @@ jobs:
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:47210/health >/dev/null; then
               echo "dispatcher sehat di 127.0.0.1:47210"
+              date +%s > /home/imeijistudio/exort/deploy-stamp/render-gpu.tmp && mv /home/imeijistudio/exort/deploy-stamp/render-gpu.tmp /home/imeijistudio/exort/deploy-stamp/render-gpu
+              echo "[gerbang-slot] $(date '+%F %T %Z') render-gpu stempel deploy sukses ditulis" >> /home/imeijistudio/exort/deploy-queue.log 2>/dev/null || true
               exit 0
             fi
             sleep 3
