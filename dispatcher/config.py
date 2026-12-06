@@ -196,6 +196,11 @@ POD_MAX_SECONDS = int(_env("RG_POD_MAX_SECONDS", "900"))
 # queue.db (mengurangi cap harian — tidak ada pod berbayar yang tak tercatat).
 # Maks 1 pod pre-warm: panggilan berikutnya saat pod hangat = no-op.
 PREWARM_IDLE_SECONDS = int(_env("RG_PREWARM_IDLE_SECONDS", "180"))
+
+# BATCH (Rubick, Exort 2026-12-06 22:52): sesudah job terakhir sebuah
+# batch selesai, pod ditahan selama jendela ini menunggu job berikutnya
+# dari batch yang sama (jeda antar-gelombang >4 klip) sebelum terminate.
+SESSION_IDLE_GRACE_SECONDS = int(_env("RG_SESSION_IDLE_GRACE_SECONDS", "25"))
 # Cooldown sesudah pre-warm TERBUANG (pod mati tanpa job, tambahan mas
 # 2026-12-06 12:01): pre-warm berikutnya baru boleh boot setelah jeda ini;
 # panggilan selama cooldown ditolak dengan sisa detik, tanpa boot.

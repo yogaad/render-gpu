@@ -74,20 +74,23 @@ with _lock:
                        # detik dari upaya create pod pertama s/d pod didapat
                        # (atau s/d keputusan fallback stok). Baris prewarm
                        # ikut mencatat (batal-stok = +-budget prewarm 300).
-                       ("stock_wait_s", "REAL DEFAULT 0")):
+                       ("stock_wait_s", "REAL DEFAULT 0"),
+                       # Batch render 1 sesi pod (Rubick): id batch
+                       # dari header x-batch-id / params.batch_id.
+                       ("batch_id", "TEXT")):
         if _col not in _existing:
             _db.execute(f"ALTER TABLE jobs ADD COLUMN {_col} {_ddl}")
     _db.commit()
 
 
-def new_job(app, kind, params, material_path=None, dedupe_key=None, status="queued"):
+def new_job(app, kind, params, material_path=None, dedupe_key=None, status="queued", batch_id=None):
     jid = uuid.uuid4().hex[:12]
     now = time.time()
     with _lock:
         _db.execute(
-            "INSERT INTO jobs (id, app, kind, status, params_json, material_path, dedupe_key, created_at, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?)",
-            (jid, app, kind, status, json.dumps(params or {}), material_path, dedupe_key, now, now),
+            "INSERT INTO jobs (id, app, kind, status, params_json, material_path, dedupe_key, created_at, updated_at, batch_id)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (jid, app, kind, status, json.dumps(params or {}), material_path, dedupe_key, now, now, batch_id),
         )
         _db.commit()
     return jid
@@ -143,6 +146,20 @@ def active_jobs():
             "SELECT * FROM jobs WHERE status IN ('queued','preparing','running')"
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def batch_has_active(batch_id, app=None):
+    """True bila masih ada job queued/preparing/running untuk batch ini
+    (dipakai grace sesi batch: pod jangan diterminasi selagi batch jalan)."""
+    if not batch_id:
+        return False
+    with _lock:
+        row = _db.execute(
+            "SELECT COUNT(*) FROM jobs WHERE batch_id=? AND status IN ('queued','preparing','running')"
+            + (" AND app=?" if app else ""),
+            (batch_id,) + ((app,) if app else ()),
+        ).fetchone()
+    return bool(row and row[0])
 
 
 def requeue_stale():

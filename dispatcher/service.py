@@ -461,6 +461,7 @@ def _reconcile_session(s):
     if getattr(s, "prewarm_ledger_id", None):
         _settle_prewarm_ledger(s, consumed=bool(jobs))
     db.append_cost_log({
+        "type": "session", "batch_id": getattr(s, "batch_id", None),
         "job_id": s.pod_id, "app": "dispatcher", "kind": "session",
         "video_duration_s": None, "gpu": s.gpu,
         "pod_seconds": int(lifetime), "pod_lifetime_s": int(lifetime),
@@ -474,6 +475,18 @@ def _reconcile_session(s):
         "note": ("prewarm_orphan" if getattr(s, "is_prewarm", False) and not jobs
                  else "reconcile"),
     })
+
+
+def _batch_grace_active(s):
+    """True bila sesi batch masih harus ditahan: batch-nya masih punya job
+    aktif, atau job terakhir batch selesai < grace lalu (jeda antar-gelombang)."""
+    bid = getattr(s, "batch_id", None)
+    if not bid:
+        return False
+    if db.batch_has_active(bid, getattr(s, "batch_app", None)):
+        return True
+    last = getattr(s, "batch_last_done_at", 0) or 0
+    return (time.time() - last) < config.SESSION_IDLE_GRACE_SECONDS
 
 
 def _stop_session():
@@ -750,9 +763,12 @@ def _process(job):
         _cleanup_job_files(job)
         return
 
-    # Job render: pod BARU khusus (dedicated). Job asr: sesi bersama selama
-    # antrean terisi; antrean kosong -> sesi diterminasi run_loop.
-    dedicated = job["kind"] == "render"
+    # Job render: pod BARU khusus (dedicated) — KECUALI render ber-batch_id:
+    # batch memakai SESI BERSAMA supaya >=3 klip berbagi 1 pod
+    # (Rubick, Exort 22:52). Job asr: sesi bersama selama antrean terisi;
+    # antrean kosong -> sesi diterminasi run_loop (kecuali grace batch).
+    batch_id = job.get("batch_id")
+    dedicated = job["kind"] == "render" and not batch_id
     session = None
     job_stock_wait = 0.0  # tunggu stok yang dibayar job INI (pod warisan = 0)
     # Pagar umur sesi bersama: pod yang sudah melewati batas umur 15 menit
@@ -787,6 +803,13 @@ def _process(job):
                 return
             job_stock_wait = getattr(session, "stock_wait_s", 0.0)
     else:
+        if _session is not None and batch_id and job["kind"] == "render" \
+                and not getattr(_session, "nvenc", None):
+            # Sesi bersama yang ada diboot untuk ASR (tanpa probe NVENC);
+            # render batch wajib pod NVENC terverifikasi -> ganti sesi.
+            log.info("sesi %s bukan NVENC-terverifikasi, diganti untuk batch render %s",
+                     _session.pod_id, batch_id)
+            _stop_session()
         if _session is None:
             try:
                 # ASR membawa BATAS KERAS 60 dtk (mas 2026-12-06 14:30):
@@ -795,7 +818,9 @@ def _process(job):
                 _start_session(
                     job,
                     hard_deadline=(job["created_at"]
-                                   + config.ASR_STOCK_HARD_SECONDS))
+                                   + (config.RENDER_STOCK_HARD_SECONDS
+                                      if job["kind"] == "render"
+                                      else config.ASR_STOCK_HARD_SECONDS)))
             except PodError as e:
                 _fallback_pod_start(job, e)
                 return
@@ -809,6 +834,9 @@ def _process(job):
         session.balance_before = bal
 
     db.update_job(job["id"], status="running", pod_id=session.pod_id, gpu=session.gpu)
+    if batch_id:
+        session.batch_id = batch_id
+        session.batch_app = job["app"]
     turn_start = session.elapsed_s
     budget_s = _job_run_budget_s(session, turn_start)
     result, error = None, None
@@ -846,6 +874,8 @@ def _process(job):
         billable_s = lifetime_s - session.billed_through_s
         session.billed_through_s = lifetime_s
         session.served.append(job["id"])
+        if batch_id:
+            session.batch_last_done_at = time.time()
     cost = billable_s / 3600.0 * session.rate
     bdelta = None
     if dedicated and session.balance_before is not None and bal_after is not None:
@@ -888,6 +918,11 @@ def run_loop():
                     if _session_prewarm_pending(_session):
                         # Pod pre-warm masih dalam jendela tunggu hangat:
                         # JANGAN diterminasi walau antrean kosong.
+                        time.sleep(2)
+                        continue
+                    if _batch_grace_active(_session):
+                        # Batch masih jalan / dalam grace 25 dtk:
+                        # tahan pod untuk gelombang berikutnya.
                         time.sleep(2)
                         continue
                     _stop_session()  # antrean kosong -> terminate sekarang (tanpa idle)

@@ -107,7 +107,13 @@ def create_job(body: dict, request: Request):
         validate.validate_media(material, kind)
     if not material and not params.get("source_url"):
         raise HTTPException(400, "wajib material_path atau params.source_url")
-    jid = db.new_job(_caller_app(request, body.get("app")), kind, params, material)
+    # Batch render 1 sesi pod (Rubick): header x-batch-id menang,
+    # lalu params.batch_id dari body (worker mengirim keduanya).
+    batch_id = request.headers.get("x-batch-id") or params.get("batch_id")
+    if batch_id is not None and (not isinstance(batch_id, str) or not batch_id.strip() or len(batch_id) > 64):
+        raise HTTPException(400, "batch_id tidak valid (string tak-kosong, maks 64 karakter)")
+    jid = db.new_job(_caller_app(request, body.get("app")), kind, params, material,
+                   batch_id=(batch_id.strip() if isinstance(batch_id, str) else None))
     return {"id": jid, "status": "queued"}
 
 
