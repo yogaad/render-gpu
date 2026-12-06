@@ -153,6 +153,12 @@ ASR_STOCK_HARD_SECONDS = int(_env("RG_ASR_STOCK_HARD_SECONDS", "60"))
 # RG_SECURE_FALLBACK_ENABLED=1 sesudah wex LULUS + merge Exort.
 SECURE_FALLBACK_ENABLED = _env("RG_SECURE_FALLBACK_ENABLED", "0") == "1"
 SECURE_MAX_PRICE_USD = float(_env("RG_SECURE_MAX_PRICE_USD", "0.50"))
+# Batas tunggu SSH per upaya Community BILA fallback Secure aktif:
+# pod Community yang menggantung (tercipta tapi tak pernah siap/hilang)
+# tidak boleh menghabiskan jendela buruan — sapuan harus sempat mencapai
+# kandidat Secure sebelum batas keras job (bukti lapangan 15:13: pod
+# A4500 hilang, wait_ssh membakar 150 dtk, Secure tak pernah dicoba).
+SECURE_COMMUNITY_SSH_CAP_SECONDS = int(_env("RG_SECURE_COMMUNITY_SSH_CAP_SECONDS", "45"))
 
 
 def candidates_for(kind, cloud="COMMUNITY"):

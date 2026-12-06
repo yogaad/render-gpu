@@ -81,7 +81,10 @@ with _lock:
                        ("batch_id", "TEXT"),
                        # Endpoint batal job (mas 2026-12-06 19:23): 1 = batal
                        # diminta (preparing/running).
-                       ("cancel_requested", "INTEGER DEFAULT 0")):
+                       ("cancel_requested", "INTEGER DEFAULT 0"),
+                       # Cloud asal pod pemenang (mas 15:05): laporan
+                       # biaya membedakan Community vs Secure.
+                       ("cloud", "TEXT")):
         if _col not in _existing:
             _db.execute(f"ALTER TABLE jobs ADD COLUMN {_col} {_ddl}")
     _db.commit()
