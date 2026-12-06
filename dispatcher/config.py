@@ -140,8 +140,11 @@ RENDER_STOCK_HARD_SECONDS = int(_env("RG_RENDER_STOCK_HARD_SECONDS", "150"))
 # 502 setelah +-4,5 menit. Dengan batas ini pod yang diam/error dibunuh
 # terkonfirmasi paling lambat pada batasnya, job langsung "fallback: stok"
 # (klien pindah ke Groq/lokal), dan biaya umur pod gagal-boot TETAP tercatat
-# ke ledger job. Bawaan 60 = perintah mas: gagal harus dibalas < 60 dtk.
-ASR_STOCK_HARD_SECONDS = int(_env("RG_ASR_STOCK_HARD_SECONDS", "60"))
+# ke ledger job. Bawaan 55 = perintah mas 2026-12-06 14:55 (diturunkan
+# dari 60): batas keras 60 terbukti menghasilkan 63-66 dtk terlihat-klien
+# (waktu konfirmasi terminate + polling), jadi 55 memberi ruang agar angka
+# yang dilihat klien pun < 60 dtk.
+ASR_STOCK_HARD_SECONDS = int(_env("RG_ASR_STOCK_HARD_SECONDS", "55"))
 
 # FALLBACK SECURE CLOUD (mas 2026-12-06 15:07 — pengecualian resmi atas
 # kebijakan Community-saja 12:51, HANYA sebagai jalan terakhir): bila SEMUA
