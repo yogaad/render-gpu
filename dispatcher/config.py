@@ -14,6 +14,15 @@ def _env(name, default):
     return v if v not in (None, "") else default
 
 
+# Info versi ASLI dari CI: deploy.yml menyuntik env ini dari
+# `git log origin/master -1` saat deploy (perintah mas 2026-12-06 14:07).
+# Di luar CI env kosong -> None -> /health menampilkan null (jujur,
+# tidak ada nilai tulis-tangan di kode).
+APP_VERSION = _env("APP_VERSION", None)
+APP_COMMIT_URL = _env("APP_COMMIT_URL", None)
+APP_COMMIT_MESSAGE = _env("APP_COMMIT_MESSAGE", None)
+APP_DEPLOYED_AT = _env("APP_DEPLOYED_AT", None)
+
 HOST = _env("RG_HOST", "127.0.0.1")
 PORT = int(_env("RG_PORT", "47210"))
 DATA_DIR = Path(_env("RG_DATA_DIR", str(BASE_DIR / "data")))

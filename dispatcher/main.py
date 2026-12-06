@@ -74,7 +74,11 @@ def _startup():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "backend": config.RUNPOD_BACKEND, "executor": config.EXECUTOR,
+    return {"ok": True, "version": config.APP_VERSION,
+            "deployed_at": config.APP_DEPLOYED_AT,
+            "commit_message": config.APP_COMMIT_MESSAGE,
+            "commit_url": config.APP_COMMIT_URL,
+            "backend": config.RUNPOD_BACKEND, "executor": config.EXECUTOR,
             "transfer_mode": config.TRANSFER_MODE,
             "active_jobs": len(db.active_jobs()),
             "prewarm": service.prewarm_status(),
