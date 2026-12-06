@@ -85,8 +85,8 @@ jobs:
           echo "[antre-deploy] $(date '+%F %T %Z') render-gpu memegang kunci deploy global" >> /home/imeijistudio/exort/deploy-queue.log 2>/dev/null || true
           trap 'echo "[antre-deploy] $(date "+%F %T %Z") render-gpu melepas kunci deploy global" >> /home/imeijistudio/exort/deploy-queue.log 2>/dev/null || true' EXIT
           echo "Kunci deploy global didapat: $(date '+%F %T %Z')"
-          sudo docker compose build
-          sudo docker compose up -d
+          sudo --preserve-env=APP_VERSION,APP_COMMIT_URL,APP_COMMIT_MESSAGE,APP_DEPLOYED_AT docker compose build
+          sudo --preserve-env=APP_VERSION,APP_COMMIT_URL,APP_COMMIT_MESSAGE,APP_DEPLOYED_AT docker compose up -d
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:47210/health >/dev/null; then
               echo "dispatcher sehat di 127.0.0.1:47210"
