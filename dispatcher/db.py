@@ -69,7 +69,12 @@ with _lock:
     _existing = {r[1] for r in _db.execute("PRAGMA table_info(jobs)")}
     for _col, _ddl in (("pod_lifetime_s", "INTEGER DEFAULT 0"),
                        ("balance_delta_usd", "REAL"),
-                       ("cost_source", "TEXT")):
+                       ("cost_source", "TEXT"),
+                       # Waktu tunggu stok per job (mas 2026-12-06 12:51):
+                       # detik dari upaya create pod pertama s/d pod didapat
+                       # (atau s/d keputusan fallback stok). Baris prewarm
+                       # ikut mencatat (batal-stok = +-budget prewarm 300).
+                       ("stock_wait_s", "REAL DEFAULT 0")):
         if _col not in _existing:
             _db.execute(f"ALTER TABLE jobs ADD COLUMN {_col} {_ddl}")
     _db.commit()

@@ -52,6 +52,8 @@ def _log_job(job, status, pod_seconds=0, cost=0.0, gpu=None, note=None, transfer
         "pod_lifetime_s": job.get("pod_lifetime_s"),
         "balance_delta_usd": job.get("balance_delta_usd"),
         "cost_source": job.get("cost_source"),
+        # Waktu tunggu stok job ini (mas 2026-12-06 12:51).
+        "stock_wait_s": job.get("stock_wait_s"),
     }
     # Kecepatan transfer terukur WAJIB tercatat (keputusan mas): gabungan ukur sisi
     # dispatcher (scp) + sisi pod (tarik HTTP, dilaporkan worker di result._transfer).
@@ -169,35 +171,51 @@ def _job_run_budget_s(session, turn_start):
     return max(0.0, min(remaining_cost, remaining_age))
 
 
-def _start_session(first_job, dedicated=False):
-    """Nyalakan pod mengikuti kebijakan stok GPU mas (2026-12-06 03:06).
+def _start_session(first_job, dedicated=False, stock_budget_s=None):
+    """Nyalakan pod mengikuti kebijakan stok GPU mas (2026-12-06 12:51).
 
-    Kandidat dicoba BERURUTAN per jenis job (config.candidates_for):
-    render/encode TANPA 3090 (keputusan mas 2026-12-06 10:15), ASR lengkap.
-    Job encode (render) WAJIB lolos probe NVENC nyata di pod; host yang
-    gagal probe diterminasi lalu kandidat berikutnya dicoba (maks 2 host/GPU).
-    Job ASR murni tidak butuh probe. Total tunggu/retry stok dibatasi
-    STOCK_BUDGET_SECONDS (10 menit, pod belum nyala = gratis); lewat itu
-    PodError('GPU_STOCK_EXHAUSTED: ...') -> job jatuh ke fallback.
+    Kandidat per jenis job dari katalog runtime (config.candidates_for):
+    render/encode HANYA model NVENC terverifikasi TANPA 3090, ASR semua
+    Community VRAM >= 16 GB tanpa syarat NVENC — keduanya Community saja,
+    <= $0,30/jam, termurah dulu. Job encode WAJIB lolos probe NVENC nyata;
+    host gagal probe diterminasi lalu kandidat berikutnya dicoba (maks 2
+    host/GPU). Job ASR murni tidak butuh probe.
+
+    BATAS TUNGGU STOK: berburu stok dibatasi stock_budget_s detik sejak
+    upaya create pertama (bawaan config.STOCK_BUDGET_SECONDS = 90 untuk
+    job; pre-warm memakai PREWARM_STOCK_BUDGET_SECONDS = 300 lewat
+    parameter ini). Upaya yang SEDANG berjalan (pod terlanjur dibuat,
+    menunggu SSH/probe) dibiarkan selesai; yang dilarang adalah MEMULAI
+    upaya create baru sesudah batas. Lewat batas -> PodError
+    GPU_STOCK_EXHAUSTED dengan atribut stock_wait_s (detik berburu s/d
+    keputusan fallback) -> job jatuh ke fallback "fallback: stok".
+    Sesi yang berhasil membawa atribut stock_wait_s (s/d pod siap pakai).
     dedicated=True (job render): sesi TIDAK disimpan sebagai sesi bersama —
     pod baru khusus job itu, diterminasi pemanggil setelah job selesai.
     """
     global _session
     needs_encode = first_job["kind"] in config.ENCODE_KINDS
+    if stock_budget_s is None:
+        stock_budget_s = config.STOCK_BUDGET_SECONDS
+    hunt_start = time.time()
     if config.EXECUTOR == "mock":
         s = MockSession(config.GPU_PRIMARY)
+        s.stock_wait_s = 0.0
         if not dedicated:
             _session = s
             db.set_kv("session_pod", s.pod_id)
         return s
-    deadline = time.time() + config.STOCK_BUDGET_SECONDS
     attempts = []
-    while time.time() < deadline:
+
+    def _hunt_elapsed():
+        return time.time() - hunt_start
+
+    while True:
         for gpu, rate in config.candidates_for(first_job["kind"]):
-            if time.time() >= deadline:
-                break
             probe_fails = 0
-            while time.time() < deadline and probe_fails < 2:
+            while probe_fails < 2:
+                if _hunt_elapsed() > stock_budget_s:
+                    break  # batas tunggu stok: jangan MULAI upaya baru
                 pod_id = None
                 try:
                     pod_id = client().create_pod(
@@ -216,7 +234,9 @@ def _start_session(first_job, dedicated=False):
                             s.rate = float(actual)
                     except Exception:
                         pass
-                    s.wait_ssh(timeout=max(30, min(240, int(deadline - time.time()))))
+                    # SSH-wait adalah waktu BOOT pod yang sudah didapat,
+                    # bukan tunggu stok — tidak dipotong budget stok.
+                    s.wait_ssh(timeout=240)
                     if config.POD_BOOTSTRAP:
                         s.bootstrap()
                     if needs_encode:
@@ -237,6 +257,7 @@ def _start_session(first_job, dedicated=False):
                                 f"(terminasi {probe_elapsed:.0f} dtk)")
                             probe_fails += 1
                             continue
+                    s.stock_wait_s = _hunt_elapsed()
                     if not dedicated:
                         _session = s
                         db.set_kv("session_pod", pod_id)
@@ -250,10 +271,15 @@ def _start_session(first_job, dedicated=False):
                         except Exception:
                             pass
                     break  # buat pod gagal (umumnya stok) -> kandidat berikutnya
-        if time.time() < deadline:
-            time.sleep(15)  # putaran berikutnya sampai batas 10 menit
-    raise PodError(f"GPU_STOCK_EXHAUSTED: stok/probe gagal dalam "
-                   f"{config.STOCK_BUDGET_SECONDS} dtk: {attempts[-6:]}")
+            if _hunt_elapsed() > stock_budget_s:
+                break
+        if _hunt_elapsed() > stock_budget_s:
+            break
+        time.sleep(5)  # putaran berikutnya sampai batas tunggu stok
+    err = PodError(f"GPU_STOCK_EXHAUSTED: stok/probe gagal dalam "
+                   f"{stock_budget_s} dtk: {attempts[-6:]}")
+    err.stock_wait_s = _hunt_elapsed()
+    raise err
 
 
 def _reconcile_session(s):
@@ -502,12 +528,29 @@ def _start_prewarm_session():
                           error=f"saldo RunPod terlalu rendah (${bal:.2f})")
         return
     try:
-        s = _start_session({"kind": "render"})
+        # Pengecualian pre-warm (mas 2026-12-06 12:55): budget tunggu stok
+        # TERPISAH 300 dtk (bukan 90 dtk job) — tidak ada user menunggu.
+        s = _start_session({"kind": "render"},
+                           stock_budget_s=config.PREWARM_STOCK_BUDGET_SECONDS)
     except Exception as e:
         _prewarm_req = None
         if lid:
-            db.update_job(lid, status="failed", finished_at=time.time(),
-                          error=f"boot prewarm gagal: {str(e)[:300]}")
+            if "GPU_STOCK_EXHAUSTED" in str(e):
+                # BATAL-STOK: pod tidak pernah ada -> biaya $0, TIDAK
+                # dihitung ke cap boot harian (booted hanya naik saat pod
+                # benar-benar boot), TIDAK kena cooldown (cooldown hanya
+                # untuk pod yang boot lalu terbuang). stock_wait_s tetap
+                # tercatat (+-300) agar terlihat di ledger/laporan.
+                db.update_job(
+                    lid, status="failed", finished_at=time.time(), cost_usd=0.0,
+                    stock_wait_s=getattr(e, "stock_wait_s", 0.0),
+                    error="stok-batal: pre-warm batal — stok GPU kosong "
+                          f"dalam {config.PREWARM_STOCK_BUDGET_SECONDS} dtk; "
+                          "tidak dihitung ke cap boot, tanpa cooldown")
+            else:
+                db.update_job(lid, status="failed", finished_at=time.time(),
+                              stock_wait_s=getattr(e, "stock_wait_s", 0.0),
+                              error=f"boot prewarm gagal: {str(e)[:300]}")
         log.warning("boot prewarm gagal: %s", str(e)[:200])
         return
     s.is_prewarm = True
@@ -518,10 +561,32 @@ def _start_prewarm_session():
     if getattr(s, "balance_before", None) is None:
         s.balance_before = bal
     if lid:
-        db.update_job(lid, pod_id=s.pod_id, gpu=s.gpu)
+        db.update_job(lid, pod_id=s.pod_id, gpu=s.gpu,
+                      stock_wait_s=getattr(s, "stock_wait_s", 0.0))
     _prewarm_req = None
     log.info("prewarm: pod %s (%s) hangat, menunggu job s/d %d dtk",
              s.pod_id, s.gpu, config.PREWARM_IDLE_SECONDS)
+
+
+def _fallback_pod_start(job, e):
+    """Job gagal SEBELUM pod menyala. Kehabisan stok dalam batas tunggu
+    (mas 2026-12-06 12:51) dicatat persis dengan alasan "fallback: stok"
+    (error job + note log biaya) dan stock_wait_s ikut tercatat. Sinyal ke
+    klien TIDAK berubah: status job tetap "fallback" — ytclip render
+    membaca status itu sebagai pemicu CPU, endpoint ASR sinkron
+    menerjemahkannya ke HTTP 502 (ytclip -> Groq, orbquoted -> lokal),
+    persis jalur kegagalan boot sebelumnya."""
+    if "GPU_STOCK_EXHAUSTED" in str(e):
+        note = "fallback: stok"
+        error = f"fallback: stok: {e}"
+    else:
+        note = "pod_start_failed"
+        error = str(e)
+    db.update_job(job["id"], status="fallback", error=error,
+                  stock_wait_s=getattr(e, "stock_wait_s", 0.0),
+                  finished_at=time.time())
+    _log_job(db.get_job(job["id"]), "fallback", note=note)
+    _cleanup_job_files(job)
 
 
 def _process(job):
@@ -547,6 +612,7 @@ def _process(job):
     # antrean terisi; antrean kosong -> sesi diterminasi run_loop.
     dedicated = job["kind"] == "render"
     session = None
+    job_stock_wait = 0.0  # tunggu stok yang dibayar job INI (pod warisan = 0)
     # Pagar umur sesi bersama: pod yang sudah melewati batas umur 15 menit
     # diterminasi paksa dan diganti pod baru untuk job berikutnya.
     if _session is not None and _session.elapsed_s >= config.POD_MAX_SECONDS:
@@ -572,22 +638,18 @@ def _process(job):
             try:
                 session = _start_session(job, dedicated=True)
             except PodError as e:
-                note = "gpu_stock_exhausted" if "GPU_STOCK_EXHAUSTED" in str(e) else "pod_start_failed"
-                db.update_job(job["id"], status="fallback", error=str(e), finished_at=time.time())
-                _log_job(job, "fallback", note=note)
-                _cleanup_job_files(job)
+                _fallback_pod_start(job, e)
                 return
+            job_stock_wait = getattr(session, "stock_wait_s", 0.0)
     else:
         if _session is None:
             try:
                 _start_session(job)
             except PodError as e:
-                note = "gpu_stock_exhausted" if "GPU_STOCK_EXHAUSTED" in str(e) else "pod_start_failed"
-                db.update_job(job["id"], status="fallback", error=str(e), finished_at=time.time())
-                _log_job(job, "fallback", note=note)
-                _cleanup_job_files(job)
+                _fallback_pod_start(job, e)
                 return
             _supersede_prewarm_req("kalah oleh job yang boot pod sendiri")
+            job_stock_wait = getattr(_session, "stock_wait_s", 0.0)
         session = _session
 
     # Saldo yang dibaca di awal _process (SEBELUM _start_session membuat
@@ -639,6 +701,7 @@ def _process(job):
         bdelta = round(session.balance_before - bal_after, 6)
     fields = dict(cost_usd=cost, pod_seconds=int(exec_seconds),
                   pod_lifetime_s=int(lifetime_s), balance_delta_usd=bdelta,
+                  stock_wait_s=job_stock_wait,
                   cost_source="rate_x_lifetime_est", finished_at=time.time())
     if error is None:
         db.update_job(job["id"], status="done", result_json=json.dumps(result), **fields)

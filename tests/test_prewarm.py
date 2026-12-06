@@ -115,7 +115,7 @@ def test_prewarm_orphan_timeout_costs_and_counts(monkeypatch):
     spent0 = db.spent_today_usd()
     sess = _rated_session(rate=0.36, age_s=300)
 
-    def fake_start(job, dedicated=False):
+    def fake_start(job, dedicated=False, stock_budget_s=None):
         service._session = sess
         return sess
 
@@ -187,7 +187,7 @@ def test_asr_job_uses_warm_pod(monkeypatch, tmp_path):
     boots = []
     orig_start = service._start_session
 
-    def counting_start(job, dedicated=False):
+    def counting_start(job, dedicated=False, stock_budget_s=None):
         boots.append(job["kind"])
         return orig_start(job, dedicated=dedicated)
 
@@ -215,7 +215,7 @@ def test_render_job_adopts_warm_pod(monkeypatch, tmp_path):
     boots = []
     orig_start = service._start_session
 
-    def counting_start(job, dedicated=False):
+    def counting_start(job, dedicated=False, stock_budget_s=None):
         boots.append((job["kind"], dedicated))
         return orig_start(job, dedicated=dedicated)
 

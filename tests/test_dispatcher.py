@@ -111,21 +111,27 @@ def test_job_proses_retired(tmp_path):
 
 
 def test_gpu_candidate_order():
-    """Kebijakan stok mas: A5000 -> A4000 -> A4500 -> 4000 Ada -> 3090; batas 10 menit."""
+    """Kebijakan stok mas 2026-12-06 12:51: daftar dibangun dari katalog
+    (di tes backend mock -> cadangan statis), Community saja, harga
+    <= $0,30/jam, termurah dulu. Render HANYA model NVENC terverifikasi
+    (3090 dilarang, keputusan 10:15 tetap); ASR semua Community >= 16 GB
+    tanpa syarat NVENC (3090 sah). Batas tunggu stok 90 dtk; pre-warm
+    300 dtk (pengecualian 12:55)."""
     from dispatcher import config
-    ids = [g for g, _ in config.GPU_CANDIDATES]
-    assert ids == ["NVIDIA RTX A5000", "NVIDIA RTX A4000", "NVIDIA RTX A4500",
-                   "NVIDIA RTX 4000 Ada Generation", "NVIDIA GeForce RTX 3090"]
-    assert config.STOCK_BUDGET_SECONDS == 600
+    assert config.STOCK_BUDGET_SECONDS == 90
+    assert config.PREWARM_STOCK_BUDGET_SECONDS == 300
+    assert config.MAX_GPU_PRICE_USD == 0.30
+    assert config.MIN_ASR_VRAM_GB == 16
     assert config.ENCODE_KINDS == ("render",)  # 'proses' pensiun; ASR tak butuh NVENC
-    # Keputusan mas 2026-12-06 10:15: kandidat per jenis job — render TANPA
-    # 3090 (NVENC gagal di 3 host Community), ASR tetap lengkap berurutan.
-    enc = [g for g, _ in config.candidates_for("render")]
-    assert enc == ["NVIDIA RTX A5000", "NVIDIA RTX A4000", "NVIDIA RTX A4500",
-                   "NVIDIA RTX 4000 Ada Generation"]
-    assert "NVIDIA GeForce RTX 3090" not in enc
-    asr = [g for g, _ in config.candidates_for("asr")]
-    assert asr == ids
+    enc = config.candidates_for("render")
+    assert [g for g, _ in enc] == ["NVIDIA RTX A5000", "NVIDIA RTX A4000",
+                                   "NVIDIA RTX A4500",
+                                   "NVIDIA RTX 4000 Ada Generation"]
+    assert "NVIDIA GeForce RTX 3090" not in [g for g, _ in enc]
+    asr = config.candidates_for("asr")
+    rates = [r for _, r in asr]
+    assert rates == sorted(rates) and all(r <= 0.30 for r in rates)
+    assert "NVIDIA GeForce RTX 3090" in [g for g, _ in asr]  # ASR boleh 3090
     assert config.PROBE_TERMINATE_BUDGET_SECONDS == 60
 
 
