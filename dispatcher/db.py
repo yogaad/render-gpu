@@ -1,4 +1,5 @@
 """Antrean SQLite + token file sementara + log biaya JSONL."""
+import calendar
 import json
 import secrets
 import sqlite3
@@ -226,7 +227,12 @@ def prewarm_stat_wasted():
 
 
 def spent_today_usd():
-    start = time.time() - (time.time() % 86400)  # pendekatan UTC; cukup untuk pagar harian
+    # Batas hari WIB — sama dengan penghitung pre-warm (wib_day), supaya cap
+    # biaya harian dan cap pre-warm berbagi satu hari kalender. Tengah malam
+    # WIB = 17:00 UTC hari sebelumnya. Dulu lantai hari UTC (reset 07:00 WIB):
+    # cap $/hari bisa tembus 2x dalam satu hari WIB dan /health menyesatkan
+    # pukul 00:00-07:00 WIB (keputusan mas 2026-12-07 10:28).
+    start = calendar.timegm(time.strptime(wib_day(), "%Y-%m-%d")) - 7 * 3600
     with _lock:
         row = _db.execute(
             "SELECT COALESCE(SUM(cost_usd),0) s FROM jobs WHERE finished_at IS NOT NULL AND finished_at>=?",
