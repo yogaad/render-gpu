@@ -105,3 +105,12 @@ jobs:
         run: |
           sudo docker builder prune -f --max-used-space 1.5GB
           sudo docker image prune -f
+          # Retensi image otomatis (Clockwerk, perintah mas 2026-12-07 11:23):
+          # skrip retensi di server; skip diam-diam bila tak ada; tak pernah menggagalkan deploy.
+          R=/home/imeijistudio/exort/docker-image-retention.sh
+          if [ -x "$R" ]; then
+            OUT=$(timeout 120 "$R" --auto 2>&1 | tail -n 2 || true)
+            echo "[retensi-otomatis] $(date '+%F %T %Z') ${GITHUB_REPOSITORY:-lokal} ${OUT:-tanpa-keluaran}" >> /home/imeijistudio/exort/deploy-queue.log 2>/dev/null || true
+            echo "[retensi-otomatis] ${OUT:-}"
+          fi
+          true
