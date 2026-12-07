@@ -30,7 +30,7 @@ Community <= $0,30/jam (harga tak terbaca = tipe disingkirkan):
 
 Batas tunggu stok 90 detik per job (`RG_STOCK_BUDGET_SECONDS`): lewat ->
 job `fallback` beralasan `fallback: stok` (render -> CPU, asr -> Groq).
-KHUSUS render ada BATAS KERAS 120 detik sejak job masuk
+KHUSUS render ada BATAS KERAS 150 detik sejak job masuk
 (`RG_RENDER_STOCK_HARD_SECONDS`): pod yang masih boot saat batas lewat
 diterminasi dan biayanya tetap dicatat ke job.
 Pre-warm pengecualian: 300 detik (`RG_PREWARM_STOCK_BUDGET_SECONDS`), lewat

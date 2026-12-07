@@ -120,7 +120,7 @@ def test_gpu_candidate_order():
     from dispatcher import config
     assert config.STOCK_BUDGET_SECONDS == 90
     assert config.PREWARM_STOCK_BUDGET_SECONDS == 300
-    assert config.RENDER_STOCK_HARD_SECONDS == 120  # batas keras render (13:33)
+    assert config.RENDER_STOCK_HARD_SECONDS == 150  # batas keras render (naik dari 120, 2026-12-07: gugus gagal stock_wait 118-129 dtk)
     assert config.MAX_GPU_PRICE_USD == 0.30
     assert config.MIN_ASR_VRAM_GB == 16
     assert config.ENCODE_KINDS == ("render",)  # 'proses' pensiun; ASR tak butuh NVENC

@@ -130,7 +130,7 @@ PREWARM_STOCK_BUDGET_SECONDS = int(_env("RG_PREWARM_STOCK_BUDGET_SECONDS", "300"
 # dicatat ke job itu (cost_usd + stock_wait_s = waktu aktual s/d batas).
 # Berbeda dari budget stok biasa yang hanya melarang create baru. Hanya
 # berlaku job render; pre-warm tetap aturan 300 dtk.
-RENDER_STOCK_HARD_SECONDS = int(_env("RG_RENDER_STOCK_HARD_SECONDS", "120"))
+RENDER_STOCK_HARD_SECONDS = int(_env("RG_RENDER_STOCK_HARD_SECONDS", "150"))
 
 # BATAS KERAS ASR (mas 2026-12-06 14:30): total waktu menyalakan sesi untuk
 # job ASR dibatasi KERAS sejak job masuk (created_at + nilai ini), pola yang
