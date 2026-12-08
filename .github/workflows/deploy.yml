@@ -48,7 +48,7 @@ jobs:
 
       - name: Build
         # docker build langsung, BUKAN compose build: docker-compose.yml memuat env_file rahasia khusus server (/home/imeijistudio/.config/render-gpu/dispatcher.env) yang memang TIDAK ada di lydian — compose menolak memuat proyek tanpanya, sedangkan build image tidak membutuhkannya.
-        run: docker build -f Dockerfile.dispatcher -t localhost:5000/render-gpu:\ .
+        run: docker build -f Dockerfile.dispatcher -t "localhost:5000/render-gpu:$APP_TAG" .
 
       - name: Bukti isi build
         run: |
