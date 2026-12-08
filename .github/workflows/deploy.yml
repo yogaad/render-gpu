@@ -1,10 +1,11 @@
 name: deploy
 
-# Deploy dispatcher render-gpu di server imeijistudio.
-# Pola sama seperti ytclip-v2: runner self-hosted KHUSUS repo ini
-# (label: render-gpu), bekerja di checkout kanonis ~/render-gpu,
-# build image dispatcher (kecil, ±300 MB) + restart container.
-# Cara mendaftarkan runner: docs/runner-setup.md.
+# Deploy dispatcher render-gpu. Migrasi jalur build (Clockwerk, perintah
+# Yoga 2026-12-09): build di lydianhome, produksi imeijistudio HANYA
+# pull + up. Gerbang bukti isi build jalan di lydian sebelum push;
+# gerbang slot/flock/health/stempel jalan di imeijistudio di dalam
+# skrip forced-command ~/exort/deploy-render-gpu-remote.sh (kunci SSH
+# dibatasi command=). Pola sama seperti ytclip-v2.
 on:
   push:
     branches: [master]
@@ -15,102 +16,66 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    if: github.ref == 'refs/heads/master'
-    runs-on: [self-hosted, render-gpu]
-    timeout-minutes: 90
-    defaults:
-      run:
-        shell: bash
-        working-directory: /home/imeijistudio/render-gpu
+  build:
+    if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, lydianhome]
+    timeout-minutes: 60
     steps:
       - name: Ambil kode
-        run: |
-          git fetch origin master
-          git checkout master
-          git merge --ff-only "$GITHUB_SHA"
+        uses: actions/checkout@v4
 
-      - name: Catat info versi dari CI (origin/master)
+      - name: Catat info versi dari CI
         run: |
           {
-            echo "APP_VERSION=$(git log origin/master -1 --format=%h)"
-            echo "APP_COMMIT_URL=https://github.com/yogaad/render-gpu/commit/$(git log origin/master -1 --format=%H)"
+            echo "APP_VERSION=$(git log -1 --format=%h)"
+            echo "APP_COMMIT_URL=https://github.com/yogaad/render-gpu/commit/$(git log -1 --format=%H)"
             echo "APP_DEPLOYED_AT=$(TZ=Asia/Jakarta date '+%Y-%m-%dT%H:%M:%S+07:00')"
             echo "APP_COMMIT_MESSAGE<<EOF_VERSION_MSG"
-            git log origin/master -1 --format=%B
+            git log -1 --format=%B
             echo "EOF_VERSION_MSG"
+            echo "APP_TAG=$GITHUB_SHA"
           } >> "$GITHUB_ENV"
-          echo "Versi deploy: $(git log origin/master -1 --format=%h) - $(git log origin/master -1 --format=%s)"
+          echo "Versi build: $(git log -1 --format=%h) - $(git log -1 --format=%s)"
 
-      - name: Gerbang slot 30 menit per repo
+      - name: Registry lokal hidup
         run: |
-          STAMP_FILE=/home/imeijistudio/exort/deploy-stamp/render-gpu
-          QLOG=/home/imeijistudio/exort/deploy-queue.log
-          mkdir -p /home/imeijistudio/exort/deploy-stamp
-          last=0
-          if [ -f "$STAMP_FILE" ]; then
-            last=$(tr -dc '0-9' < "$STAMP_FILE" | head -c 12)
-            [ -n "$last" ] || last=0
-          fi
-          now=$(date +%s)
-          sisa=$((1800 - (now - last)))
-          if [ "$last" -gt 0 ] && [ "$sisa" -gt 0 ]; then
-            echo "[gerbang-slot] $(date '+%F %T %Z') render-gpu menunggu slot 30 mnt: sisa ${sisa} dtk (deploy sukses terakhir $(date -d "@$last" '+%F %T %Z'))" >> "$QLOG" 2>/dev/null || true
-            n=0
-            while [ "$sisa" -gt 0 ]; do
-              echo "Gerbang slot 30 mnt render-gpu: sisa tunggu ${sisa} dtk; slot terbuka $(date -d "@$((last + 1800))" '+%T %Z')."
-              langkah=60
-              [ "$sisa" -lt 60 ] && langkah=$sisa
-              sleep "$langkah"
-              now=$(date +%s)
-              sisa=$((1800 - (now - last)))
-              n=$((n + 1))
-              if [ $((n % 5)) -eq 0 ] && [ "$sisa" -gt 0 ]; then
-                echo "[gerbang-slot] $(date '+%F %T %Z') render-gpu masih menunggu slot: sisa ${sisa} dtk" >> "$QLOG" 2>/dev/null || true
-              fi
-            done
-            echo "[gerbang-slot] $(date '+%F %T %Z') render-gpu slot terbuka, deploy dilanjutkan" >> "$QLOG" 2>/dev/null || true
-          fi
-          echo "Gerbang slot lolos untuk render-gpu pada $(date '+%F %T %Z')."
-
-      - name: Build + deploy (antre global)
-        run: |
-          exec 9>/var/lock/imeijistudio-deploy.lock
-          echo "[antre-deploy] $(date '+%F %T %Z') render-gpu menunggu kunci deploy global" >> /home/imeijistudio/exort/deploy-queue.log 2>/dev/null || true
-          echo "Menunggu antrean deploy global (maks 30 menit)..."
-          if ! flock -w 1800 9; then
-            echo "GAGAL: timeout 30 menit menunggu antrean deploy global; deploy dibatalkan."
-            exit 1
-          fi
-          echo "[antre-deploy] $(date '+%F %T %Z') render-gpu memegang kunci deploy global" >> /home/imeijistudio/exort/deploy-queue.log 2>/dev/null || true
-          trap 'echo "[antre-deploy] $(date "+%F %T %Z") render-gpu melepas kunci deploy global" >> /home/imeijistudio/exort/deploy-queue.log 2>/dev/null || true' EXIT
-          echo "Kunci deploy global didapat: $(date '+%F %T %Z')"
-          sudo --preserve-env=APP_VERSION,APP_COMMIT_URL,APP_COMMIT_MESSAGE,APP_DEPLOYED_AT docker compose build
-          sudo --preserve-env=APP_VERSION,APP_COMMIT_URL,APP_COMMIT_MESSAGE,APP_DEPLOYED_AT docker compose up -d
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:47210/health >/dev/null; then
-              echo "dispatcher sehat di 127.0.0.1:47210"
-              date +%s > /home/imeijistudio/exort/deploy-stamp/render-gpu.tmp && mv /home/imeijistudio/exort/deploy-stamp/render-gpu.tmp /home/imeijistudio/exort/deploy-stamp/render-gpu
-              echo "[gerbang-slot] $(date '+%F %T %Z') render-gpu stempel deploy sukses ditulis" >> /home/imeijistudio/exort/deploy-queue.log 2>/dev/null || true
-              exit 0
-            fi
+          if ! curl -sf --max-time 5 http://127.0.0.1:5000/v2/ >/dev/null; then
+            docker run -d --name registry --restart unless-stopped -p 127.0.0.1:5000:5000 -v ~/registry/data:/var/lib/registry registry:2
             sleep 3
-          done
-          sudo docker compose ps
-          sudo docker compose logs --tail 50
-          exit 1
+            curl -sf --max-time 5 http://127.0.0.1:5000/v2/ >/dev/null
+          fi
+          echo "Registry lokal OK."
 
-      - name: Bersihkan cache build & image lama (selalu jalan)
+      - name: Build
+        # docker build langsung, BUKAN compose build: docker-compose.yml memuat env_file rahasia khusus server (/home/imeijistudio/.config/render-gpu/dispatcher.env) yang memang TIDAK ada di lydian — compose menolak memuat proyek tanpanya, sedangkan build image tidak membutuhkannya.
+        run: docker build -f Dockerfile.dispatcher -t localhost:5000/render-gpu:\ .
+
+      - name: Bukti isi build
+        run: |
+          echo "== Bukti isi build (di lydianhome, sebelum push) =="
+          docker images --format '{{.Repository}}:{{.Tag}} {{.ID}} {{.CreatedAt}}' | grep -E 'render-gpu' || true
+          docker run --rm --entrypoint grep localhost:5000/render-gpu:$APP_TAG -q 'FastAPI(title="render-gpu dispatcher")' /app/dispatcher/main.py || { echo 'GAGAL: marker FastAPI tidak ada di image dispatcher'; exit 1; }
+          docker run --rm --entrypoint grep localhost:5000/render-gpu:$APP_TAG -q '/jobs/{job_id}/cancel' /app/dispatcher/main.py || { echo 'GAGAL: marker endpoint cancel tidak ada di image dispatcher'; exit 1; }
+          echo "Bukti isi build: LULUS"
+
+      - name: Push ke registry lokal
+        run: |
+          docker tag localhost:5000/render-gpu:$APP_TAG localhost:5000/render-gpu:latest
+          docker push localhost:5000/render-gpu:$APP_TAG
+          docker push localhost:5000/render-gpu:latest
+
+      - name: Bersihkan cache build lydian (selalu jalan)
         if: always()
         run: |
-          sudo docker builder prune -f --max-used-space 1.5GB
-          sudo docker image prune -f
-          # Retensi image otomatis (Clockwerk, perintah mas 2026-12-07 11:23):
-          # skrip retensi di server; skip diam-diam bila tak ada; tak pernah menggagalkan deploy.
-          R=/home/imeijistudio/exort/docker-image-retention.sh
-          if [ -x "$R" ]; then
-            OUT=$(timeout 120 "$R" --auto 2>&1 | tail -n 2 || true)
-            echo "[retensi-otomatis] $(date '+%F %T %Z') ${GITHUB_REPOSITORY:-lokal} ${OUT:-tanpa-keluaran}" >> /home/imeijistudio/exort/deploy-queue.log 2>/dev/null || true
-            echo "[retensi-otomatis] ${OUT:-}"
-          fi
+          docker builder prune -f --max-used-space 1.5GB || true
           true
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, lydianhome]
+    timeout-minutes: 90
+    steps:
+      - name: Deploy via SSH (gerbang server di skrip forced-command)
+        run: |
+          ssh -i ~/.ssh/deploy-render-gpu -o IdentitiesOnly=yes -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o StrictHostKeyChecking=yes -R 127.0.0.1:5000:127.0.0.1:5000 imeijistudio@100.100.250.30 "deploy $GITHUB_SHA"
