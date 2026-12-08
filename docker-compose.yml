@@ -12,7 +12,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.dispatcher
-    image: render-gpu:local
+    image: localhost:5000/render-gpu:${APP_TAG:-latest}
     container_name: render-gpu
     restart: unless-stopped
     env_file:
