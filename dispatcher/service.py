@@ -56,6 +56,7 @@ def _log_job(job, status, pod_seconds=0, cost=0.0, gpu=None, note=None, transfer
         "cost_source": job.get("cost_source"),
         # Waktu tunggu stok job ini (mas 2026-12-06 12:51).
         "stock_wait_s": job.get("stock_wait_s"),
+        "cloud": job.get("cloud"),
     }
     # Kecepatan transfer terukur WAJIB tercatat (keputusan mas): gabungan ukur sisi
     # dispatcher (scp) + sisi pod (tarik HTTP, dilaporkan worker di result._transfer).
@@ -302,10 +303,20 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
     def _hunt_elapsed():
         return time.time() - hunt_start
 
+    # Daftar buruan: SEMUA Community dulu (kebijakan 12:51); Secure Cloud
+    # (mas 15:07) hanya ditambahkan di EKOR daftar bila saklarnya nyala —
+    # jadi Secure tidak pernah dicoba sebelum sapuan Community gagal,
+    # dan urutan/batas stok/batas keras yang ada tidak berubah.
+    hunt = [(g, r, "COMMUNITY")
+            for g, r in config.candidates_for(first_job["kind"])]
+    if config.SECURE_FALLBACK_ENABLED:
+        hunt += [(g, r, "SECURE")
+                 for g, r in config.candidates_for(first_job["kind"],
+                                                   cloud="SECURE")]
     while True:
         if _deadline_hit():
             _raise_deadline()
-        for gpu, rate in config.candidates_for(first_job["kind"]):
+        for gpu, rate, cloud in hunt:
             probe_fails = 0
             while probe_fails < 2:
                 if _deadline_hit():
@@ -313,12 +324,24 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
                 if _hunt_elapsed() > stock_budget_s:
                     break  # batas tunggu stok: jangan MULAI upaya baru
                 pod_id = None
+                s = None
                 try:
-                    pod_id = client().create_pod(
-                        f"{config.POD_NAME_PREFIX}-{int(time.time())}", gpu)
+                    try:
+                        pod_id = client().create_pod(
+                            f"{config.POD_NAME_PREFIX}-{int(time.time())}",
+                            gpu, cloud=cloud)
+                    except TypeError:
+                        # Client lama/palsu tanpa parameter cloud: hanya
+                        # sah untuk Community (perilaku bawaan mereka).
+                        if cloud != "COMMUNITY":
+                            raise
+                        pod_id = client().create_pod(
+                            f"{config.POD_NAME_PREFIX}-{int(time.time())}",
+                            gpu)
                     if not pod_id:
                         raise PodError("create pod tidak mengembalikan id (stok kosong?)")
                     s = PodSession(client(), pod_id, gpu, rate)
+                    s.cloud = cloud
                     # Daftarkan pod ke KV SEKARANG (sebelum wait_ssh yang bisa
                     # makan menit saat image ditarik): tanpa ini reaper
                     # 15-menit bisa mengira pod sesi yang sedang start sebagai
@@ -348,6 +371,17 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
                     ssh_timeout = 240
                     if hard_deadline is not None:
                         ssh_timeout = max(1, int(hard_deadline - time.time()))
+                    if config.SECURE_FALLBACK_ENABLED:
+                        # Pod yang menggantung tidak boleh membakar seluruh
+                        # jendela: Community 45 dtk (agar Secure sempat
+                        # dicoba), Secure 60 dtk (agar kandidat Secure
+                        # berikutnya sempat dicoba) — bukti lapangan 15:13
+                        # (A4500) & 16:12 (RTX 2000 Ada).
+                        ssh_timeout = min(
+                            ssh_timeout,
+                            config.SECURE_COMMUNITY_SSH_CAP_SECONDS
+                            if cloud == "COMMUNITY"
+                            else config.SECURE_SSH_CAP_SECONDS)
                     try:
                         s.wait_ssh(timeout=ssh_timeout)
                     except Exception:
@@ -389,6 +423,13 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
                         # berlaku — terminasi + fallback, biaya tercatat.
                         _raise_deadline(s)
                     s.stock_wait_s = _hunt_elapsed()
+                    if first_job.get("id"):
+                        db.update_job(first_job["id"], cloud=cloud)
+                    if cloud == "SECURE":
+                        log.warning(
+                            "sesi SECURE dipakai (fallback terakhir): "
+                            "%s pod %s tarif $%.2f/jam sesudah Community "
+                            "gagal", gpu, pod_id, rate)
                     if not dedicated:
                         _session = s
                         db.set_kv("session_pod", pod_id)
@@ -396,13 +437,24 @@ def _start_session(first_job, dedicated=False, stock_budget_s=None,
                 except _HardDeadlineError:
                     raise
                 except Exception as e:
-                    log.warning("start sesi gagal (%s): %s", gpu, str(e)[:200])
-                    attempts.append(f"{gpu}: {str(e)[:120]}")
+                    log.warning("start sesi gagal (%s/%s): %s",
+                                gpu, cloud, str(e)[:200])
+                    attempts.append(f"{gpu} [{cloud}]: {str(e)[:120]}")
                     if pod_id:
                         try:
                             client().terminate(pod_id)
                         except Exception:
                             pass
+                        if s is not None:
+                            # Pod sempat hidup lalu gagal (mis. menggantung
+                            # di wait_ssh sampai cap): umurnya tetap biaya
+                            # dan WAJIB tercatat di ledger job ini.
+                            try:
+                                life = s.lifetime_s()
+                            except Exception:
+                                life = 0.0
+                            wasted["lifetime_s"] += life
+                            wasted["cost_usd"] += life / 3600.0 * rate
                     break  # buat pod gagal (umumnya stok) -> kandidat berikutnya
             if _hunt_elapsed() > stock_budget_s:
                 break

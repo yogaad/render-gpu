@@ -3,7 +3,7 @@
 Latar produksi: dua job ASR ytclip (14:18 & 14:23) menunggu 251-255 dtk
 lalu menerima 502, karena pod A4500 yang didapat tidak pernah siap SSH dan
 wait_ssh 240 dtk tidak dipotong budget stok biasa. Perbaikannya: job ASR
-membawa BATAS KERAS (ASR_STOCK_HARD_SECONDS, bawaan 60) sejak job masuk —
+membawa BATAS KERAS (ASR_STOCK_HARD_SECONDS, bawaan 55 sejak 14:55) sejak job masuk —
 pola yang sama dengan batas keras render 120 dtk (13:33). Pod yang masih
 boot saat batas lewat DI-TERMINATE terkonfirmasi, job langsung jatuh ke
 "fallback: stok" (klien pindah ke Groq/lokal), dan biaya umur pod
@@ -75,9 +75,10 @@ def _patch(monkeypatch, client, session_cls):
     monkeypatch.setattr(service, "PodSession", session_cls)
 
 
-def test_asr_config_default_60():
-    # Perintah mas: gagal dibalas < 60 dtk -> batas keras ASR bawaan 60.
-    assert config.ASR_STOCK_HARD_SECONDS == 60
+def test_asr_config_default_55():
+    # Perintah mas 14:55: terlihat-klien pun < 60 dtk -> bawaan 55
+    # (60 terbukti menghasilkan 63-66 dtk terlihat-klien di produksi).
+    assert config.ASR_STOCK_HARD_SECONDS == 55
 
 
 def test_asr_stuck_pod_fails_fast_and_charges(monkeypatch, tmp_path):

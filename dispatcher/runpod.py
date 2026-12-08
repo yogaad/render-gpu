@@ -45,12 +45,12 @@ class RestRunPod:
             raise RunPodError(f"RunPod {method} {path} -> {r.status_code}: {r.text[:200]}")
         return r.json() if r.content else {}
 
-    def create_pod(self, name, gpu_id):
+    def create_pod(self, name, gpu_id, cloud="COMMUNITY"):
         pub = config.SSH_PUB.read_text().strip()
         body = {
             "name": name,
             "image": config.POD_IMAGE,
-            "cloud": "COMMUNITY",
+            "cloud": cloud,
             "gpu": {"id": gpu_id, "count": 1},
             "disk": config.CONTAINER_DISK_GB,
             "ports": ["22/tcp"],
@@ -172,10 +172,11 @@ class MockRunPod:
         self.pods = {}
         self._seq = 0
 
-    def create_pod(self, name, gpu_id):
+    def create_pod(self, name, gpu_id, cloud="COMMUNITY"):
         self._seq += 1
         pid = f"mockpod{self._seq}"
         self.pods[pid] = {"id": pid, "name": name, "gpu": gpu_id,
+                          "cloud": cloud,
                           "desiredStatus": "RUNNING", "created": time.time()}
         return pid
 
