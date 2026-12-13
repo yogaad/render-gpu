@@ -194,6 +194,13 @@ def _clip_srt(segments, start, end):
     return "\n".join(lines)
 
 
+H264_IPHONE_ARGS = [
+    "-profile:v", "high", "-level:v", "4.2",
+    "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+    "-video_track_timescale", "15360",
+]
+
+
 def _encode(base, dest, dur=None):
     """Encode NVENC, jatuh ke libx264 bila NVENC gagal (pola lama do_render).
     dur -> '-t' di posisi OPSI KELUARAN (sesudah semua -i): menaruhnya di
@@ -201,11 +208,11 @@ def _encode(base, dest, dur=None):
     (bug cabang logo: durasi klip lari ke panjang bahan)."""
     potong = ["-t", str(dur)] if dur else []
     r = sh(base + potong + ["-c:v", "h264_nvenc", "-preset", "p4", "-b:v", "6M",
-                            "-c:a", "aac", str(dest)])
+                            *H264_IPHONE_ARGS, "-c:a", "aac", str(dest)])
     if r.returncode == 0 and dest.exists():
         return True
     r = sh(base + potong + ["-c:v", "libx264", "-preset", "medium", "-crf", "20",
-                            "-c:a", "aac", str(dest)])
+                            *H264_IPHONE_ARGS, "-c:a", "aac", str(dest)])
     if r.returncode != 0:
         raise RuntimeError(f"ffmpeg gagal untuk {dest.name}: {r.stderr[-200:]}")
     return False
