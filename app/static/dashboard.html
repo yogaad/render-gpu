@@ -67,12 +67,32 @@ ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;font-si
 .sw[aria-checked="true"] .knob::after{left:16px}
 .sw:disabled{opacity:.6;cursor:wait}
 .alert{border:1px solid var(--red);background:var(--red-bg);color:var(--red);border-radius:10px;padding:10px 14px;font-size:14px}
+.right{margin-left:auto;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.stamp{margin-left:0}
+.pill{font-size:13px;color:var(--muted);background:var(--bg2);border:1px solid var(--line);border-radius:999px;padding:5px 12px;white-space:nowrap}
+.pill.on{color:var(--teal);background:var(--teal-bg);border-color:var(--teal-bg)}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--ink);font:inherit;font-size:14px;cursor:pointer}
+.btn.pri{background:var(--teal);border-color:var(--teal);color:#fff;font-weight:600}
+.btn.pri:hover{background:var(--teal-d)}
+.locked{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:13px;white-space:nowrap}
+.pubnote{margin:0;font-size:13px;color:var(--muted)}
+dialog{border:0;border-radius:14px;padding:28px;width:min(420px,calc(100% - 32px));box-shadow:0 12px 40px rgba(0,0,0,.18)}
+dialog::backdrop{background:rgba(34,37,43,.35)}
+dialog form{display:flex;flex-direction:column;gap:16px}
+dialog h2{margin:0;font-size:20px;display:flex;align-items:center;gap:10px}
+dialog p{margin:0;font-size:14px;color:var(--muted);line-height:1.5}
+.field{display:flex;flex-direction:column;gap:6px}
+.field label{font-size:14px;font-weight:600}
+.field input{min-height:44px;border:1px solid var(--line);border-radius:8px;padding:0 12px;font:inherit;font-size:15px}
+.check{display:flex;align-items:center;gap:8px;font-size:14px}.check input{width:18px;height:18px}
+.acts{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap}
+tfoot th,tfoot td{padding:10px;border-top:1px solid var(--line);background:var(--bg2);font-weight:600;text-align:left}
 @media (max-width:700px){
   .bar,main{padding-left:16px;padding-right:16px}
-  .stamp{margin-left:0;width:100%}
+  .right{margin-left:0;width:100%}
   .stat .v{font-size:22px}
   table.cards thead{display:none}
-  table.cards,table.cards tbody,table.cards tr,table.cards td,table.cards th{display:block;width:100%}
+  table.cards,table.cards tbody,table.cards tfoot,table.cards tr,table.cards td,table.cards th{display:block;width:100%}
   table.cards tr{border-bottom:1px solid var(--line);padding:10px 12px}
   table.cards tbody tr:last-child{border-bottom:0}
   table.cards td,table.cards th{border:0;padding:3px 0}
@@ -88,13 +108,18 @@ ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;font-si
     <div class="brand">imeiji render</div>
     <nav aria-label="Menu utama">
       <a href="#antrian" class="on">Antrian</a>
-      <a href="#analitik">Analitik</a>
+      <a href="#harian">Harian</a>
       <a href="#project">Project</a>
     </nav>
-    <span class="stamp" id="stamp">Memuat…</span>
+    <div class="right">
+      <span class="stamp" id="stamp">Memuat…</span>
+      <span class="pill" id="mode">Mode lihat saja</span>
+      <button type="button" class="btn pri" id="adminBtn"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg><span>Buka pengaturan</span></button>
+    </div>
   </div>
 </header>
 <main>
+  <p class="pubnote" id="pubnote" hidden>Halaman ini publik: siapa pun yang membuka rungpu.imeijistudio.org bisa melihat nama project, biaya dan antrean.</p>
   <div id="alert" class="alert" hidden></div>
   <section id="analitik" aria-label="Ringkasan hari ini" class="stats num"></section>
   <div class="cols">
@@ -126,6 +151,16 @@ ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;font-si
       </section>
     </aside>
   </div>
+  <section id="harian" aria-label="Ringkasan harian">
+    <div class="head"><h2 style="font-size:18px;margin:0">Ringkasan harian</h2><span class="muted" style="font-size:13px">7 hari terakhir, jam WIB · down = antre lebih dari <span id="downmin">10</span> menit atau gagal sebelum dapat GPU</span></div>
+    <div class="box scroll">
+      <table class="cards">
+        <thead><tr><th scope="col" style="width:14%">Tanggal</th><th scope="col" style="width:8%">Job</th><th scope="col" style="width:8%">Gagal</th><th scope="col" style="width:10%">Biaya</th><th scope="col" style="width:13%">Rata tunggu</th><th scope="col" style="width:13%">Rata eksekusi</th><th scope="col" style="width:9%">libx264</th><th scope="col" style="width:25%">Down</th></tr></thead>
+        <tbody id="daily"></tbody>
+        <tfoot id="dailyfoot"></tfoot>
+      </table>
+    </div>
+  </section>
   <section id="project" aria-label="Daftar project">
     <h2 style="font-size:18px;margin-bottom:10px">Project</h2>
     <div class="box scroll">
@@ -136,7 +171,25 @@ ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;font-si
     </div>
   </section>
 </main>
+<dialog id="login" aria-labelledby="loginTitle">
+  <form id="loginForm" method="dialog">
+    <h2 id="loginTitle"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#0B6B67" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>Buka pengaturan</h2>
+    <p>Masukkan password admin untuk mengubah saklar render cloud, atau membatalkan dan mengulangi job.</p>
+    <div class="field">
+      <label for="pw">Password</label>
+      <input id="pw" type="password" autocomplete="current-password" required placeholder="Password admin">
+      <span id="pwErr" class="red" style="font-size:13px" hidden></span>
+    </div>
+    <label class="check"><input type="checkbox" id="remember">Ingat di browser ini selama 8 jam</label>
+    <div class="acts">
+      <button type="button" class="btn" id="loginCancel">Batal</button>
+      <button type="submit" class="btn pri" id="loginGo">Masuk</button>
+    </div>
+  </form>
+</dialog>
 <script>
+const LOCK = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>';
+let ADMIN = false, PUBLIC = false, CONFIGURED = false;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const usd = v => v == null ? "—" : (v > 0 && v < 0.005) ? "< $0,01" : "$" + Number(v).toFixed(2).replace(".", ",");
@@ -164,6 +217,11 @@ function bar(j){
 }
 
 function action(j){
+  if (!ADMIN) {
+    if (j.status === "queued" || j.status === "running") return `<span class="locked">${LOCK}Batal (terkunci)</span>`;
+    if (["failed","fallback","cancelled"].includes(j.status)) return `<span class="locked">${LOCK}Ulangi (terkunci)</span>`;
+    return "";
+  }
   if (j.status === "queued" || j.status === "running") return `<button class="link" data-act="cancel" data-id="${j.id}">Batalkan</button>`;
   if (["failed","fallback","cancelled"].includes(j.status)) return `<button class="link" data-act="retry" data-id="${j.id}">Ulangi</button>`;
   return (j.outputs||[]).slice(0,2).map(f => `<a href="/jobs/${j.id}/files/${encodeURIComponent(f)}">Unduh</a>`).join(" · ");
@@ -228,9 +286,21 @@ function render(d){
   const w = ep.workers ? ` · worker jalan ${ep.workers.running ?? 0}, idle ${ep.workers.idle ?? 0}` : "";
   $("setup").innerHTML = `Tarif maks ${usd(RATE)}/jam · idle ${d.setup.idle_s} dtk${w}<br>Batas biaya ${usd(L.job_usd)} per job · ${usd(L.day_usd)} per hari`;
 
+  const DAYN = ["Min","Sen","Sel","Rab","Kam","Jum","Sab"], MON = ["Jan","Feb","Mar","Apr","Mei","Jun","Jul","Agu","Sep","Okt","Nov","Des"];
+  const dayName = s => { const [y,m,dd] = s.split("-").map(Number); const dt = new Date(Date.UTC(y,m-1,dd)); return `${DAYN[dt.getUTCDay()]}, ${dd} ${MON[m-1]}`; };
+  $("downmin").textContent = Math.round(d.setup.down_delay_s / 60);
+  const rows = [...d.days].reverse();
+  $("daily").innerHTML = rows.map(x => {
+    const down = x.down && x.down.length ? `<span class="red">${dur(x.down_minutes*60)}</span> · ${x.down.map(p => `${clock(p.from)} sampai ${clock(p.to)}`).join(", ")}` : `<span class="muted">Tidak ada</span>`;
+    return `<tr><th scope="row">${dayName(x.day)}</th><td data-k="Job" class="num">${x.jobs}</td><td data-k="Gagal" class="num${x.failed ? " red" : ""}">${x.failed}</td><td data-k="Biaya" class="num">${usd(x.cost)}</td><td data-k="Rata tunggu" class="num">${x.jobs ? dur(x.avg_delay_s) : "—"}</td><td data-k="Rata eksekusi" class="num">${x.jobs ? dur(x.avg_exec_s) : "—"}</td><td data-k="libx264" class="num">${x.jobs ? x.libx264_jobs : "—"}</td><td data-k="Down" class="num">${down}</td></tr>`;
+  }).join("");
+  const sum = (k) => d.days.reduce((a,x) => a + (x[k] || 0), 0);
+  const wavg = (k) => { const n = sum("jobs"); return n ? d.days.reduce((a,x) => a + (x[k] || 0) * x.jobs, 0) / n : null; };
+  $("dailyfoot").innerHTML = `<tr><th scope="row">7 hari</th><td data-k="Job" class="num">${sum("jobs")}</td><td data-k="Gagal" class="num">${sum("failed")}</td><td data-k="Biaya" class="num">${usd(sum("cost"))}</td><td data-k="Rata tunggu" class="num">${dur(wavg("avg_delay_s"))}</td><td data-k="Rata eksekusi" class="num">${dur(wavg("avg_exec_s"))}</td><td data-k="libx264" class="num">${sum("libx264_jobs")}</td><td data-k="Down" class="num">${sum("down_minutes") ? dur(sum("down_minutes")*60) + " total" : "Tidak ada"}</td></tr>`;
+
   $("projects").innerHTML = d.projects.length ? d.projects.map(p => {
     const last = p.last ? `${clock(p.last.at)}${p.last.label ? " · " + esc(p.last.label) : ""}` : "—";
-    const sw = `<button class="sw" role="switch" aria-checked="${p.cloud}" data-app="${esc(p.app)}" aria-label="Render cloud untuk ${esc(p.app)}" title="${p.cloud ? "Render dikirim ke RunPod" : "Render di mesin project sendiri"}"><span class="knob"></span>${p.cloud ? "Cloud" : "Lokal"}</button>`;
+    const sw = `<button class="sw" role="switch" aria-checked="${p.cloud}" data-app="${esc(p.app)}" aria-label="Render cloud untuk ${esc(p.app)}${ADMIN ? "" : ", terkunci"}"${ADMIN ? "" : ` aria-disabled="true" style="opacity:.6;cursor:not-allowed"`} title="${ADMIN ? (p.cloud ? "Render dikirim ke RunPod" : "Render di mesin project sendiri") : "Buka pengaturan untuk mengubah"}"><span class="knob"></span>${p.cloud ? "Cloud" : "Lokal"}${ADMIN ? "" : " · terkunci"}</button>`;
     return `<tr><th scope="row">${esc(p.app)}</th><td data-k="Render cloud">${sw}</td><td data-k="Render hari ini" class="num">${p.today}</td><td data-k="Render 7 hari" class="num">${p.week}</td><td data-k="Biaya 7 hari" class="num">${usd(p.cost_week)}</td><td data-k="Rata-rata durasi" class="num">${dur(p.avg_exec_s)}</td><td data-k="Render terakhir" class="num muted">${last}</td></tr>`;
   }).join("") : `<tr><td colspan="7" class="empty">Project muncul di sini setelah mengirim job pertama atau menanyakan saklar render cloud (lihat README).</td></tr>`;
 }
@@ -248,6 +318,7 @@ async function load(){
 
 document.addEventListener("click", async ev => {
   const s = ev.target.closest("button.sw");
+  if (s && !ADMIN) { openLogin(); return; }
   if (s) {
     const on = s.getAttribute("aria-checked") !== "true";
     s.disabled = true;
@@ -278,7 +349,45 @@ document.querySelectorAll("nav a").forEach(a => a.addEventListener("click", () =
   document.querySelectorAll("nav a").forEach(x => x.classList.toggle("on", x === a));
 }));
 
-load();
+function paintMode(){
+  $("mode").textContent = ADMIN ? "Mode pengaturan" : "Mode lihat saja";
+  $("mode").classList.toggle("on", ADMIN);
+  $("adminBtn").hidden = !PUBLIC;
+  $("mode").hidden = !PUBLIC;
+  $("adminBtn").innerHTML = ADMIN ? `<span>Kunci lagi</span>` : `${LOCK}<span>Buka pengaturan</span>`;
+  $("adminBtn").classList.toggle("pri", !ADMIN);
+  $("pubnote").hidden = !PUBLIC;
+}
+async function status(){
+  try {
+    const st = await (await fetch("/admin/status")).json();
+    ADMIN = st.admin; PUBLIC = st.public; CONFIGURED = st.configured;
+  } catch (e) {}
+  paintMode();
+}
+function openLogin(){
+  $("pwErr").hidden = true; $("pw").value = "";
+  if (!CONFIGURED) { $("pwErr").hidden = false; $("pwErr").textContent = "Password admin belum diisi di server (RG_ADMIN_PASSWORD)."; }
+  $("login").showModal(); $("pw").focus();
+}
+$("adminBtn").addEventListener("click", async () => {
+  if (!ADMIN) return openLogin();
+  await fetch("/admin/logout", {method: "POST"});
+  await status(); load();
+});
+$("loginCancel").addEventListener("click", () => $("login").close());
+$("loginForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  $("loginGo").disabled = true;
+  const r = await fetch("/admin/login", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({password: $("pw").value, remember: $("remember").checked})});
+  $("loginGo").disabled = false;
+  if (r.ok) { $("login").close(); await status(); load(); return; }
+  const e = await r.json().catch(() => ({}));
+  $("pwErr").hidden = false; $("pwErr").textContent = e.detail || `Gagal masuk (${r.status})`;
+});
+
+status().then(load);
 setInterval(load, 3000);
 </script>
 </body>

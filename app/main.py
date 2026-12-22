@@ -25,7 +25,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
-from . import config, dashboard, db, media, service
+from . import admin, config, dashboard, db, media, service
 
 STATIC = Path(__file__).parent / "static"
 KINDS = ("bundle", "render", "asr")
@@ -40,21 +40,37 @@ async def lifespan(_app):
 app = FastAPI(title="render-gpu", lifespan=lifespan)
 
 # Akses lewat domain publik (nginx menambah header X-RG-Public: 1, lihat deploy/nginx-rungpu.conf):
-# - /f/ (tautan worker) tetap terbuka, sudah dijaga token sekali pakai
-# - dashboard dan saklar dashboard tidak tersedia
-# - semua API lain wajib kunci RG_API_KEY
-PUBLIC_HIDDEN = re.compile(r"^/(|api/dashboard|docs|redoc|openapi\.json)$")
+# - dashboard (/, /api/dashboard) dan /health ringkas: bisa dilihat siapa saja
+# - /admin/* (login pengaturan) terbuka, dijaga password + batas percobaan
+# - /f/ (tautan worker) terbuka, dijaga token sekali pakai
+# - saklar cloud dan aksi job dari dashboard: butuh login admin (cookie)
+# - API project lain: wajib kunci RG_API_KEY (atau login admin)
+PUBLIC_HIDDEN = re.compile(r"^/(docs|redoc|openapi\.json)$")
+PUBLIC_OPEN = re.compile(r"^/(|api/dashboard|health|admin/(login|logout|status))$")
+
+
+def _same_origin(request):
+    origin = request.headers.get("origin")
+    if not origin:
+        return True
+    return origin.split("://", 1)[-1] == request.headers.get("host", "")
 
 
 @app.middleware("http")
 async def public_guard(request: Request, call_next):
-    if request.headers.get("x-rg-public") != "1":
+    if not admin.is_public(request):
         return await call_next(request)
     path = request.url.path
-    if path.startswith("/f/") or path == "/health":     # /health publik versi ringkas
+    if path.startswith("/f/") or (PUBLIC_OPEN.match(path) and request.method in ("GET", "POST", "HEAD")):
         return await call_next(request)
-    if PUBLIC_HIDDEN.match(path) or (request.method == "POST" and path.startswith("/projects/")):
+    if PUBLIC_HIDDEN.match(path):
         return JSONResponse(status_code=404, content={"detail": "tidak tersedia lewat domain publik"})
+    if admin.is_admin(request):
+        if request.method != "GET" and not _same_origin(request):
+            return JSONResponse(status_code=403, content={"detail": "asal permintaan tidak cocok"})
+        return await call_next(request)
+    if request.method == "POST" and path.startswith("/projects/"):
+        return JSONResponse(status_code=403, content={"detail": "pengaturan terkunci, buka dengan password admin"})
     if not config.API_KEY:
         return JSONResponse(status_code=503,
                             content={"detail": "RG_API_KEY belum diisi, API publik ditutup"})
@@ -102,8 +118,44 @@ def dashboard_page():
 
 
 @app.get("/api/dashboard")
-def dashboard_data():
-    return dashboard.build()
+def dashboard_data(request: Request):
+    data = dashboard.build()
+    if not admin.is_admin(request):
+        # tampilan publik: tanpa tautan unduh hasil render
+        data = {**data, "jobs": [{**j, "outputs": []} for j in data["jobs"]]}
+    return data
+
+
+# ---------------- kunci pengaturan ----------------
+
+@app.get("/admin/status")
+def admin_status(request: Request):
+    return {"admin": admin.is_admin(request), "configured": admin.configured(),
+            "public": admin.is_public(request),
+            "locked_s": admin.locked_for(admin.client_ip(request))}
+
+
+@app.post("/admin/login")
+def admin_login(body: dict, request: Request):
+    if not _same_origin(request):
+        raise HTTPException(403, "asal permintaan tidak cocok")
+    if not admin.configured():
+        raise HTTPException(503, "RG_ADMIN_PASSWORD belum diisi di server")
+    ok, msg = admin.check_password(admin.client_ip(request), body.get("password", ""))
+    if not ok:
+        return JSONResponse(status_code=401, content={"detail": msg})
+    r = JSONResponse({"admin": True})
+    r.set_cookie(admin.COOKIE, admin.make_token(), httponly=True, samesite="strict",
+                 secure=request.headers.get("x-forwarded-proto") == "https",
+                 max_age=int(config.ADMIN_SESSION_S) if body.get("remember") else None, path="/")
+    return r
+
+
+@app.post("/admin/logout")
+def admin_logout():
+    r = JSONResponse({"admin": False})
+    r.delete_cookie(admin.COOKIE, path="/")
+    return r
 
 
 @app.get("/health")
@@ -152,7 +204,7 @@ def project_cloud(app_name: str, request: Request):
 
 @app.post("/projects/{app_name}/cloud")
 def set_project_cloud(app_name: str, body: dict):
-    """Dipakai saklar di dashboard (dashboard hanya bisa dibuka dari 127.0.0.1/tunnel)."""
+    """Dipakai saklar di dashboard. Lewat domain publik butuh login admin (dijaga public_guard)."""
     if not isinstance(body.get("cloud"), bool):
         raise HTTPException(400, "isi body: {\"cloud\": true|false}")
     return _cloud_view(db.set_cloud(_app_name(app_name), body["cloud"]))

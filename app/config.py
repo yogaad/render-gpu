@@ -68,6 +68,12 @@ POLL_SECONDS = float(_env("RG_POLL_SECONDS", "3"))
 
 # Token kunci opsional untuk POST /jobs* dan transkripsi.
 API_KEY = _env("RG_API_KEY", "")
+# Password pengaturan dashboard publik (saklar cloud, batal/ulangi job). Kosong =
+# pengaturan tidak bisa dibuka dari domain publik; dashboard tetap bisa dilihat.
+ADMIN_PASSWORD = _env("RG_ADMIN_PASSWORD", "")
+ADMIN_SESSION_S = float(_env("RG_ADMIN_SESSION_S", str(8 * 3600)))
+ADMIN_MAX_TRIES = int(_env("RG_ADMIN_MAX_TRIES", "5"))
+ADMIN_LOCK_S = float(_env("RG_ADMIN_LOCK_S", "300"))
 # Transkripsi Whisper butuh image worker yang dibangun dengan WITH_WHISPER=1.
 ASR_ENABLED = _env("RG_ASR_ENABLED", "0") == "1"
 TRANSCRIBE_WAIT_TIMEOUT = int(_env("RG_TRANSCRIBE_WAIT_TIMEOUT", "1150"))

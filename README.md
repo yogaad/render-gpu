@@ -52,7 +52,8 @@ render, dan worker mati sendiri setelah 5 detik menganggur (tidak ditagih saat d
 2. Buka domain publik `rungpu.imeijistudio.org` (A record ke 103.210.69.40, **DNS only**,
    bukan awan oranye Cloudflare, karena proxy Cloudflare menolak unggahan di atas 100 MB).
    Worker RunPod menarik bahan dan mengunggah hasil lewat `/f/{token}`, dan project lain
-   mengirim job lewat API dengan `RG_API_KEY`. Dashboard tidak dibuka ke publik.
+   mengirim job lewat API dengan `RG_API_KEY`. Dashboard bisa dilihat siapa saja di
+   https://rungpu.imeijistudio.org/, dan pengaturannya dikunci password (bagian 6).
 
    Pasang sekali di server: `cd ~/render-gpu && bash deploy/setup-rungpu.sh`. Skrip itu
    mengecek DNS, berhenti kalau `rungpu` sudah dipakai config nginx lain, memasang
@@ -76,13 +77,16 @@ render, dan worker mati sendiri setelah 5 detik menganggur (tidak ditagih saat d
    | `/f/{token}` | terbuka, token sekali pakai per job |
    | `/health` | tanpa kunci: cuma `ok`, versi, `api_key_set`; dengan kunci: lengkap |
    | `/jobs...`, `GET /projects/{app}/cloud` | wajib `Authorization: Bearer <RG_API_KEY>` |
-   | `/`, `/api/dashboard`, `/docs`, `POST /projects/{app}/cloud` | ditolak (404), hanya lewat tunnel |
+   | `/`, `/api/dashboard` | terbuka, lihat saja (tanpa tautan unduh hasil) |
+   | `/admin/login`, `/admin/logout`, `/admin/status` | terbuka; login pakai `RG_ADMIN_PASSWORD` |
+   | `POST /projects/{app}/cloud`, batal/ulangi job dari dashboard | butuh login admin (403 tanpa login) |
+   | `/docs`, `/openapi.json` | ditolak (404) |
 
    Cek dari laptop setelah dipasang:
 
    ```bash
    curl -s https://rungpu.imeijistudio.org/health -H "Authorization: Bearer $RG_API_KEY"
-   curl -s -o /dev/null -w "%{http_code}\n" https://rungpu.imeijistudio.org/   # harus 404
+   curl -s -o /dev/null -w "%{http_code}\n" https://rungpu.imeijistudio.org/   # 200, dashboard lihat saja
    ```
 
 3. Jalankan:
@@ -93,7 +97,8 @@ render, dan worker mati sendiri setelah 5 detik menganggur (tidak ditagih saat d
    curl http://127.0.0.1:47210/health
    ```
 
-4. Buka dashboard dari laptop lewat tunnel SSH (atau Tailscale):
+4. Dashboard: buka https://rungpu.imeijistudio.org/ (lihat saja, pengaturan pakai password).
+   Lewat tunnel SSH (atau Tailscale) semua pengaturan langsung terbuka tanpa password:
 
    ```bash
    ssh -L 47210:127.0.0.1:47210 imeijistudio@<server>
@@ -254,7 +259,7 @@ project tanya statusnya, lalu pilih jalur:
 
 Project yang belum pernah tanya otomatis terdaftar dengan saklar **mati** dan langsung
 muncul di dashboard, jadi saklarnya bisa dinyalakan dari sana. Saklar hanya bisa diubah
-dari dashboard (`POST`, hanya lewat `127.0.0.1`/tunnel; ditolak di domain publik).
+dari dashboard (`POST`; di domain publik butuh login admin, lewat `127.0.0.1`/tunnel langsung).
 
 `GET /projects/{app}/cloud`, header `Authorization: Bearer <RG_API_KEY>` (atau
 `x-api-key: <RG_API_KEY>`):
@@ -331,13 +336,30 @@ cadangannya.
 
 ## 6. Dashboard
 
-Satu halaman (desain opsi C, ringkas satu layar), segar otomatis tiap 3 detik:
+Satu halaman (desain opsi C, ringkas satu layar), segar otomatis tiap 3 detik.
+
+**Lihat saja vs pengaturan (opsi A, 23 Des 2026).** Di https://rungpu.imeijistudio.org/
+siapa pun bisa melihat dashboard, termasuk nama project, biaya, saldo RunPod dan antrean.
+Tautan unduh hasil render disembunyikan. Saklar render cloud dan tombol Batalkan/Ulangi
+terkunci (abu-abu). Tombol **Buka pengaturan** di kanan atas membuka jendela password:
+
+- password = `RG_ADMIN_PASSWORD` di `dispatcher.env` (kosong = pengaturan tidak bisa dibuka
+  dari domain publik). Setelah diubah: `sudo docker compose up -d --force-recreate render-gpu`.
+- salah 5 kali dari satu IP = dikunci 5 menit (`RG_ADMIN_MAX_TRIES`, `RG_ADMIN_LOCK_S`).
+- login memberi cookie HttpOnly + SameSite=Strict, berlaku 8 jam (`RG_ADMIN_SESSION_S`).
+  Restart server = semua sesi keluar. **Kunci lagi** = keluar.
+- lewat `127.0.0.1`/tunnel tidak perlu password.
+- API project lain tetap pakai `RG_API_KEY`, tidak berubah.
+
+Isi halaman:
 
 - ringkasan hari ini: jalan/nunggu, selesai/gagal, biaya, waktu GPU, rata-rata waktu
   kirim ke RunPod, pemakaian batas harian, saldo RunPod
 - antrean + riwayat: status, GPU (label **fallback** kalau bukan GPU pertama), waktu
   nunggu worker / kirim, estimasi vs waktu nyata, biaya, tombol Batalkan / Ulangi / Unduh
 - biaya per project hari ini, biaya 7 hari, pemakaian GPU dan fallback
+- ringkasan harian 7 hari: job, gagal, biaya, rata-rata tunggu dan eksekusi, job libx264,
+  dan periode down (jam mulai sampai selesai), plus total 7 hari
 - tabel project: saklar render cloud (Cloud/Lokal), render hari ini, 7 hari, biaya 7 hari,
   rata-rata durasi, render terakhir
 
@@ -346,7 +368,7 @@ rata-rata waktu tunggu dan waktu kerja, job yang jatuh ke libx264, dan periode *
 (`down[]` jam mulai-selesai, `down_minutes`). Job dihitung down kalau antre lebih dari
 `RG_DOWN_DELAY_S` (600 detik) atau gagal/timeout sebelum dapat GPU; periode yang tumpang
 tindih digabung. Job dari GitHub Actions dan `runpod_job.py` (sumber `external`) ikut di
-antrean, biaya dan ringkasan ini. Tampilan tabel down di halaman dashboard belum dibuat.
+antrean, biaya dan ringkasan ini.
 
 Estimasi durasi = rata-rata 10 job selesai terakhir dari project dan jenis yang sama.
 Di layar HP, tabel berubah jadi kartu per baris.

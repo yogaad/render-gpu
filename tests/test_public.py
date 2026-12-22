@@ -4,12 +4,15 @@ from app import config
 PUB = {"x-rg-public": "1"}
 
 
-def test_dashboard_ditutup_di_publik(http):
-    for path in ("/", "/api/dashboard", "/docs", "/openapi.json"):
+def test_dashboard_publik_lihat_saja(http):
+    for path in ("/", "/api/dashboard"):
+        assert http.get(path, headers=PUB).status_code == 200, path
+    for path in ("/docs", "/openapi.json"):
         assert http.get(path, headers=PUB).status_code == 404, path
-    assert http.post("/projects/x/cloud", json={"cloud": True}, headers=PUB).status_code == 404
+    # saklar terkunci tanpa login admin
+    assert http.post("/projects/x/cloud", json={"cloud": True}, headers=PUB).status_code == 403
     # tanpa header (lewat tunnel / 127.0.0.1) tetap jalan
-    assert http.get("/api/dashboard").status_code == 200
+    assert http.post("/projects/x/cloud", json={"cloud": False}).status_code == 200
 
 
 def test_api_publik_tutup_tanpa_kunci(http, monkeypatch):
