@@ -257,16 +257,20 @@ project tanya statusnya, lalu pilih jalur:
 | `"cloud": false` | render di mesin sendiri pakai image Docker worker yang sama |
 | server tidak bisa dihubungi / error / timeout | render lokal + tulis peringatan di log |
 
-Project yang belum pernah tanya otomatis terdaftar dengan saklar **mati** dan langsung
-muncul di dashboard, jadi saklarnya bisa dinyalakan dari sana. Saklar hanya bisa diubah
-dari dashboard (`POST`; di domain publik butuh login admin, lewat `127.0.0.1`/tunnel langsung).
+Project yang belum pernah tanya otomatis terdaftar dengan saklar **nyala untuk job
+pertama** (`"first_auto": true`), jadi render pertamanya langsung ke RunPod. Begitu job
+pertama itu **selesai sukses**, saklar mati sendiri; setelah itu pemilik yang mengatur
+dari dashboard. Job pertama yang gagal tidak mematikan saklar. Mengubah saklar manual
+sebelum job pertama selesai membatalkan aturan otomatis ini. `RG_NEW_PROJECT_CLOUD=0`
+= project baru mulai dengan saklar mati (perilaku lama). Saklar diubah dari dashboard
+(`POST`; di domain publik butuh login admin, lewat `127.0.0.1`/tunnel langsung).
 
 `GET /projects/{app}/cloud`, header `Authorization: Bearer <RG_API_KEY>` (atau
 `x-api-key: <RG_API_KEY>`):
 
 ```bash
 curl -s -H "Authorization: Bearer $RG_API_KEY" https://rungpu.imeijistudio.org/projects/story-ai/cloud
-# -> {"app": "story-ai", "cloud": false, "updated_at": 1766416000.0, "registered_now": false}
+# -> {"app": "story-ai", "cloud": false, "first_auto": false, "updated_at": 1766416000.0, "registered_now": false}
 ```
 
 Contoh di skrip render project (bash), dengan fallback ke lokal:

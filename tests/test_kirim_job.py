@@ -12,8 +12,9 @@ def _run(base, *args):
                           capture_output=True, text=True, timeout=120)
 
 
-def test_saklar_mati_tidak_kirim(base, tmp_path):
+def test_saklar_mati_tidak_kirim(base, http, tmp_path):
     (tmp_path / "p").mkdir()
+    assert http.post("/projects/kj-mati/cloud", json={"cloud": False}).status_code == 200
     r = _run(base, "--app", "kj-mati", "--dir", str(tmp_path / "p"), "--command", "true",
              "--cloud-check")
     assert r.returncode == 3 and "tidak kirim" in r.stderr

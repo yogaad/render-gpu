@@ -29,7 +29,7 @@ def test_api_publik_dengan_kunci(http, monkeypatch):
     ok = {**PUB, "authorization": "Bearer rahasia"}
     assert "spent_today_usd" in http.get("/health", headers=ok).json()
     r = http.get("/projects/pub-app/cloud", headers=ok)
-    assert r.status_code == 200 and r.json()["cloud"] is False
+    assert r.status_code == 200 and r.json()["registered_now"] is True
 
 
 def test_file_token_tetap_terbuka(http, monkeypatch):

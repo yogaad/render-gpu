@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS projects (
   cloud INTEGER NOT NULL DEFAULT 0, -- saklar render cloud: 1 = kirim ke RunPod, 0 = render lokal
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL,
-  last_check_at REAL                -- terakhir project tanya status saklar
+  last_check_at REAL,               -- terakhir project tanya status saklar
+  first_auto INTEGER NOT NULL DEFAULT 0  -- 1 = saklar nyala otomatis untuk job pertama, mati sendiri setelah job itu selesai
 );
 """
 
@@ -73,6 +74,9 @@ def _conn():
     for col, typ in MIGRATIONS.items():          # database lama dari versi sebelumnya
         if col not in cols:
             c.execute(f"ALTER TABLE jobs ADD COLUMN {col} {typ}")
+    pcols = {r["name"] for r in c.execute("PRAGMA table_info(projects)")}
+    if "first_auto" not in pcols:
+        c.execute("ALTER TABLE projects ADD COLUMN first_auto INTEGER NOT NULL DEFAULT 0")
     c.commit()
     return c
 
@@ -143,6 +147,8 @@ def record_external(rec):
             q = ",".join("?" * len(fields))
             _db.execute(f"INSERT INTO jobs ({','.join(fields)}) VALUES ({q})", tuple(fields.values()))
         _db.commit()
+    if rec["status"] == "done":
+        first_job_done(rec["app"])
     return jid, not old
 
 
@@ -229,11 +235,15 @@ def get_project(app):
 
 
 def check_project(app):
-    """Dipanggil saat project tanya saklar: daftarkan (default mati) kalau belum ada."""
+    """Dipanggil saat project tanya saklar: daftarkan kalau belum ada. Project baru mulai
+    dengan saklar nyala untuk job pertama (RG_NEW_PROJECT_CLOUD=1), lalu mati sendiri
+    setelah job pertama selesai; setelah itu pemilik yang mengatur."""
     now = time.time()
+    first = 1 if config.NEW_PROJECT_CLOUD else 0
     with _lock:
         cur = _db.execute("INSERT OR IGNORE INTO projects(app,cloud,created_at,updated_at,"
-                          "last_check_at) VALUES(?,0,?,?,?)", (app, now, now, now))
+                          "last_check_at,first_auto) VALUES(?,?,?,?,?,?)",
+                          (app, first, now, now, now, first))
         new = cur.rowcount == 1
         if not new:
             _db.execute("UPDATE projects SET last_check_at=? WHERE app=?", (now, app))
@@ -244,11 +254,20 @@ def check_project(app):
 def set_cloud(app, on):
     now = time.time()
     with _lock:
-        _db.execute("INSERT INTO projects(app,cloud,created_at,updated_at) VALUES(?,?,?,?) "
-                    "ON CONFLICT(app) DO UPDATE SET cloud=excluded.cloud, updated_at=excluded.updated_at",
-                    (app, int(bool(on)), now, now))
+        _db.execute("INSERT INTO projects(app,cloud,created_at,updated_at,first_auto) VALUES(?,?,?,?,0) "
+                    "ON CONFLICT(app) DO UPDATE SET cloud=excluded.cloud, updated_at=excluded.updated_at,"
+                    " first_auto=0", (app, int(bool(on)), now, now))
         _db.commit()
     return get_project(app)
+
+
+def first_job_done(app):
+    """Job pertama project baru selesai: matikan saklar yang tadi nyala otomatis."""
+    with _lock:
+        cur = _db.execute("UPDATE projects SET cloud=0, first_auto=0, updated_at=? "
+                          "WHERE app=? AND first_auto=1", (time.time(), app))
+        _db.commit()
+    return cur.rowcount == 1
 
 
 def all_projects():

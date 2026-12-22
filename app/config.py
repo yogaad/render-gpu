@@ -50,6 +50,9 @@ for _item in _env("RG_GPU_RATES", "RTX 4090=1.34,A40=1.22,RTX A6000=1.22,"
 GPU_PRIORITY = [g.strip() for g in _env(
     "RG_GPU_PRIORITY", "RTX 3090,L4,RTX A5000,RTX 4000 Ada,RTX A4500,RTX A4000").split(",")
     if g.strip()]
+# Project baru (pertama kali tanya saklar) langsung pakai cloud untuk job pertamanya,
+# lalu saklar mati sendiri setelah job itu selesai. 0 = project baru mulai dengan saklar mati.
+NEW_PROJECT_CLOUD = _env("RG_NEW_PROJECT_CLOUD", "1") == "1"
 # Job yang antre lebih lama dari ini dihitung sebagai periode "down" (GPU tidak kebagian).
 DOWN_DELAY_S = float(_env("RG_DOWN_DELAY_S", "600"))
 IDLE_TIMEOUT_S = float(_env("RG_IDLE_TIMEOUT_S", "5"))

@@ -121,6 +121,7 @@ def build():
                             "cost_week": round(v["cost_week"], 4),
                             "avg_exec_s": _avg(v["exec"]), "last": v["last"],
                             "cloud": bool(switches.get(k, {}).get("cloud")),
+                            "first_auto": bool(switches.get(k, {}).get("first_auto")),
                             "last_check_at": switches.get(k, {}).get("last_check_at")}
                            for k, v in projects.items()),
                           key=lambda r: (-r["cost_week"], r["app"]))

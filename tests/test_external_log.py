@@ -76,7 +76,10 @@ def test_runpod_job_saklar_mati_tidak_kirim(base, monkeypatch):
     import runpod_job
     monkeypatch.setenv("RENDER_GPU_URL", base)
     monkeypatch.setenv("RG_API_KEY", "x")
-    assert runpod_job.cloud_on("app-baru-actions") is False         # project baru = mati
+    assert runpod_job.cloud_on("app-baru-actions") is True          # project baru = nyala untuk job pertama
+    import httpx
+    httpx.post(f"{base}/projects/app-baru-actions/cloud", json={"cloud": False})
+    assert runpod_job.cloud_on("app-baru-actions") is False
     monkeypatch.setenv("RENDER_GPU_URL", "http://127.0.0.1:9")      # server mati
     assert runpod_job.cloud_on("app-baru-actions") is None
     monkeypatch.setattr(sys, "argv", ["runpod_job.py", "--cloud-check", "--app", "x"])

@@ -48,6 +48,8 @@ def _finish(job, status, **fields):
     db.update_job(job["id"], status=status, finished_at=time.time(), **fields)
     db.delete_job_tokens(job["id"])
     _first_progress.pop(job["id"], None)
+    if status == "done":
+        db.first_job_done(job["app"])
 
 
 def dispatch(job):

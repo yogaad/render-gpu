@@ -191,7 +191,8 @@ def _app_name(app_name):
 
 
 def _cloud_view(p):
-    return {"app": p["app"], "cloud": bool(p["cloud"]), "updated_at": p["updated_at"]}
+    return {"app": p["app"], "cloud": bool(p["cloud"]), "first_auto": bool(p.get("first_auto")),
+            "updated_at": p["updated_at"]}
 
 
 @app.get("/projects/{app_name}/cloud")
