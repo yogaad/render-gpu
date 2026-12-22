@@ -39,3 +39,27 @@ def test_perintah_tanpa_bundel():
         "command": "mkdir out && ffmpeg -v error -f lavfi -i testsrc=d=1:s=160x90 out/t.mp4",
         "outputs": ["out/t.mp4"]}}})
     assert out["ok"] and out["outputs"][0]["bytes"] > 0 and out["outputs"][0]["b64"]
+
+
+def test_progress_terakhir_terkirim_sebelum_return(monkeypatch):
+    """Progress lambat tidak boleh nyusul hasil akhir (bug status macet IN_PROGRESS)."""
+    import time
+    import types
+    from worker import handler
+    sent = []
+
+    def lambat(job, payload):
+        time.sleep(0.3)
+        sent.append(payload["note"])
+
+    mod = types.ModuleType("rp_progress")
+    mod._thread_target = lambat
+    for name in ("runpod", "runpod.serverless", "runpod.serverless.modules"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, "runpod.serverless.modules.rp_progress", mod)
+    monkeypatch.setattr(handler, "on_progress", None)
+    out = handler.handler({"id": "p1", "input": {"kind": "bundle", "params": {
+        "command": "mkdir out && printf x > out/a.txt", "outputs": ["out/a.txt"]}}})
+    assert out["ok"]
+    assert sent and sent[-1] == "unggah hasil"      # sudah terkirim saat handler return
+    assert "p1" not in handler._senders

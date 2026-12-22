@@ -48,13 +48,64 @@ def gpu_name():
     return _gpu
 
 
+class Progress:
+    """Kirim progress ke RunPod dari satu thread, yang terbaru saja.
+
+    progress_update bawaan SDK jalan di thread lepas, jadi kiriman terakhir bisa
+    sampai SETELAH hasil akhir dan status job balik ke IN_PROGRESS selamanya.
+    Di sini semua kiriman lewat satu antrean, dan flush() dipanggil sebelum
+    handler return supaya tidak ada kiriman yang tertinggal.
+    """
+
+    def __init__(self, job):
+        import threading
+        self.job, self.pending, self.busy = job, None, False
+        self.cv = threading.Condition()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def put(self, payload):
+        with self.cv:
+            self.pending = payload
+            self.cv.notify_all()
+
+    def _loop(self):
+        from runpod.serverless.modules.rp_progress import _thread_target
+        while True:
+            with self.cv:
+                while self.pending is None:
+                    self.cv.wait()
+                payload, self.pending, self.busy = self.pending, None, True
+            try:
+                _thread_target(self.job, payload)      # kirim sinkron
+            except Exception as e:                      # progress tidak boleh gagalkan job
+                print(f"progress gagal: {e}", flush=True)
+            with self.cv:
+                self.busy = False
+                self.cv.notify_all()
+
+    def flush(self, timeout=15):
+        with self.cv:
+            self.cv.wait_for(lambda: self.pending is None and not self.busy, timeout)
+
+
+_senders = {}
+
+
 def report(job, frac, note=""):
     payload = {"progress": round(max(0.0, min(1.0, frac)), 3), "note": note[:200]}
     if on_progress:
         on_progress(payload)
         return
-    import runpod
-    runpod.serverless.progress_update(job, payload)
+    sender = _senders.get(job["id"])
+    if sender is None:
+        sender = _senders[job["id"]] = Progress(job)
+    sender.put(payload)
+
+
+def flush_progress(job):
+    sender = _senders.pop(job.get("id"), None)
+    if sender:
+        sender.flush()
 
 
 def download(url, dest):
@@ -198,6 +249,7 @@ def handler(job):
     except Exception as e:
         return {"error": f"{type(e).__name__}: {e}"[:3000], "gpu": gpu_name()}
     finally:
+        flush_progress(job)      # progress terakhir harus sampai sebelum hasil akhir
         shutil.rmtree(work, ignore_errors=True)
 
 
