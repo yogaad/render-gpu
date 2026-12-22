@@ -33,7 +33,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && node --version && npm --version
 
 # pillow + numpy: project yang merender frame dengan Python (mis. story-ai-editor)
-RUN pip install --no-cache-dir "runpod>=1.7,<3" "pillow>=10" "numpy>=1.24"
+RUN pip install --no-cache-dir "runpod>=1.7,<3" "pillow==11.3.0" "numpy==2.2.6" "opencv-python-headless==4.12.0.88"
 
 ARG WITH_WHISPER=0
 # av dipin 13.1.0: faster-whisper 1.x memakai API PyAV yang hilang di av>=14.
