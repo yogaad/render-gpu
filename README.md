@@ -29,8 +29,8 @@ render, dan worker mati sendiri setelah 5 detik menganggur (tidak ditagih saat d
 | `templates/render-cloud.yml` | template GitHub Actions untuk project lain: cek saklar, kirim, simpan hasil + log |
 | `tests/` | tes end-to-end lokal dengan RunPod tiruan (tanpa biaya) |
 | `docker-compose.yml`, `Dockerfile` | menjalankan server di imeijistudio |
-| `deploy/nginx-rungpu.conf` | nginx untuk domain publik `rungpu.imeijistudio.org` |
-| `.github/workflows/` | `deploy.yml` (deploy server saat push `master`), `build-worker-image.yml` (build image worker, manual), `setup-rungpu.yml` (pasang nginx + TLS rungpu, manual, sekali) |
+| `deploy/nginx-rungpu.conf`, `deploy/setup-rungpu.sh` | nginx + TLS untuk domain publik `rungpu.imeijistudio.org` (skrip pasang sekali) |
+| `.github/workflows/` | `deploy.yml` (deploy server saat push `master`), `build-worker-image.yml` (build image worker, manual) |
 
 ## 1. Siapkan server
 
@@ -53,11 +53,11 @@ render, dan worker mati sendiri setelah 5 detik menganggur (tidak ditagih saat d
    Worker RunPod menarik bahan dan mengunggah hasil lewat `/f/{token}`, dan project lain
    mengirim job lewat API dengan `RG_API_KEY`. Dashboard tidak dibuka ke publik.
 
-   Pasang sekali lewat workflow `setup-rungpu` (GitHub → Actions → setup-rungpu → Run
-   workflow, branch `master`). Workflow itu jalan di runner server, mengecek DNS, berhenti
-   kalau `rungpu` sudah dipakai config nginx lain, memasang `deploy/nginx-rungpu.conf`
-   tanpa menimpa file lain, mengecek `nginx -t`, lalu `certbot --nginx` (akun Let's Encrypt
-   yang sudah ada). Cara manualnya sama:
+   Pasang sekali di server: `cd ~/render-gpu && bash deploy/setup-rungpu.sh`. Skrip itu
+   mengecek DNS, berhenti kalau `rungpu` sudah dipakai config nginx lain, memasang
+   `deploy/nginx-rungpu.conf` tanpa menimpa file lain, mengecek `nginx -t` (gagal = file
+   dilepas lagi), lalu `certbot --nginx`. Jalur deploy CI hanya boleh `deploy <sha>`, jadi
+   langkah ini dijalankan orang yang punya akses shell server. Isinya sama dengan:
 
    ```bash
    sudo cp deploy/nginx-rungpu.conf /etc/nginx/sites-available/rungpu
@@ -405,11 +405,11 @@ python3 scripts/kirim_job.py --app coba --dir ./folder --command "bash render.sh
 
 ## 9. Deploy otomatis
 
-Push ke `master` menjalankan `deploy.yml` di runner self-hosted berlabel `render-gpu`
-di server (checkout `~/render-gpu`, `docker compose build && up -d`, cek `/health`).
-Mendaftarkan runner baru: GitHub repo → Settings → Actions → Runners → New self-hosted
-runner, ikuti perintahnya di server, beri label `render-gpu`, lalu pasang sebagai service
-(`sudo ./svc.sh install && sudo ./svc.sh start`). Push ke `develop` tidak men-deploy apa pun.
+Push ke `master` menjalankan `deploy.yml`: image server dibangun di runner `lydianhome`,
+dicek isinya, didorong ke registry lokal `localhost:5000`, lalu dideploy ke imeijistudio
+lewat SSH dengan kunci yang hanya boleh menjalankan `deploy <sha>` (skrip
+`~/exort/deploy-render-gpu-remote.sh` di server: gerbang slot, antre global, pull + up,
+cek `/health`). Push ke `develop` tidak men-deploy apa pun.
 
 ## Catatan versi ini (22 Des 2026)
 

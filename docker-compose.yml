@@ -3,7 +3,9 @@
 services:
   render-gpu:
     build: .
-    image: render-gpu:local
+    # Image dibangun di lydianhome dan didorong ke registry lokal (lihat deploy.yml);
+    # server imeijistudio hanya pull + up.
+    image: localhost:5000/render-gpu:${APP_TAG:-latest}
     container_name: render-gpu
     restart: unless-stopped
     env_file:
@@ -17,6 +19,8 @@ services:
       RG_PUBLIC_BASE: https://rungpu.imeijistudio.org/f
       RG_GPU_RATE_USD_HR: "1.34"
       APP_VERSION: ${APP_VERSION:-}
+      APP_COMMIT_URL: ${APP_COMMIT_URL:-}
+      APP_COMMIT_MESSAGE: ${APP_COMMIT_MESSAGE:-}
       APP_DEPLOYED_AT: ${APP_DEPLOYED_AT:-}
     ports:
       - "127.0.0.1:47210:47210"        # dashboard + API, hanya dari server sendiri
