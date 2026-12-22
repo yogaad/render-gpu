@@ -25,6 +25,7 @@ render, dan worker mati sendiri setelah 5 detik menganggur (tidak ditagih saat d
 | `app/` | server FastAPI: API job, loop pengirim ke RunPod, dashboard (`app/static/dashboard.html`) |
 | `worker/` | image RunPod Serverless: `handler.py`, render ytclip (`ytclip_render.py`), Whisper opsional (`asr.py`) |
 | `scripts/kirim_job.py` | CLI untuk project lain: bungkus folder, kirim, tunggu, unduh hasil |
+| `scripts/tes_endpoint.py` | tes endpoint RunPod langsung tanpa server (bundel kecil, hasil di respons) |
 | `tests/` | tes end-to-end lokal dengan RunPod tiruan (tanpa biaya) |
 | `docker-compose.yml`, `Dockerfile` | menjalankan server di imeijistudio |
 | `.github/workflows/` | `deploy.yml` (deploy server saat push `master`), `build-worker-image.yml` (build image worker, manual) |
@@ -91,7 +92,7 @@ docker build -t render-gpu-serverless worker/                          # tanpa W
 docker build --build-arg WITH_WHISPER=1 -t render-gpu-serverless worker/
 ```
 
-Isi image: Python 3.12 + SDK `runpod`, Node 22 + npm, Chromium (`/usr/bin/chromium`,
+Isi image: Python 3.12 + SDK `runpod` + Pillow + numpy, Node 22 + npm, Chromium (`/usr/bin/chromium`,
 juga di env `CHROME_PATH` dan `PUPPETEER_EXECUTABLE_PATH`), ffmpeg Debian dengan
 `h264_nvenc`, font DejaVu dan Noto Color Emoji.
 
@@ -111,6 +112,16 @@ RunPod → Serverless → **New Endpoint** → Custom → Docker image:
 | Container disk | 20 GB |
 
 Salin Endpoint ID ke `RG_ENDPOINT_ID`, restart server (`sudo docker compose up -d`).
+
+**Tes endpoint sebelum server siap.** `scripts/tes_endpoint.py` mengirim bundel langsung
+di request dan menerima hasil di respons (bundel maks 7 MB, hasil maks 13 MB):
+
+```bash
+RUNPOD_API_KEY=... python3 scripts/tes_endpoint.py --endpoint <id> --dir ~/story-ai-editor \
+  --exclude ".git,tools,docs,tests,skill,work,output,fonts/NotoColorEmoji.ttf" \
+  --command '[ -f fonts/NotoColorEmoji.ttf ] || ln -s /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf fonts/NotoColorEmoji.ttf; JOBS=$(nproc) ./render.sh --tanpa-preview 2' \
+  --outputs "output/part2_R2_v2.mp4,output/part2_sheet.png" --out ./hasil-tes
+```
 Kalau urutan GPU diubah, samakan `RG_GPU_PRIORITY` supaya label fallback di dashboard benar.
 
 ## 4. Kirim job dari project lain
@@ -128,6 +139,12 @@ Cukup Python 3 + curl, bisa disalin ke project mana pun.
 python3 scripts/kirim_job.py --app samurai3d --label ep02 --dir ~/samurai3d \
   --command "npm ci && npx remotion render src/index.ts Main out/ep02.mp4 --browser-executable=/usr/bin/chromium" \
   --outputs "out/*.mp4" --download ./hasil
+
+# story-ai-editor (Python + Pillow + ffmpeg, tanpa GPU); font emoji diambil dari image
+python3 scripts/kirim_job.py --app story-ai --label part2 --dir ~/story-ai-editor \
+  --exclude ".git,tools,docs,tests,skill,work,output,fonts/NotoColorEmoji.ttf" \
+  --command '[ -f fonts/NotoColorEmoji.ttf ] || ln -s /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf fonts/NotoColorEmoji.ttf; JOBS=$(nproc) ./render.sh --tanpa-preview 2' \
+  --outputs "output/part2_R2_v2.mp4,output/part2_sheet.png" --download ./hasil
 
 # ffmpeg saja
 python3 scripts/kirim_job.py --app story-ai --label naskah2 --dir ./naskah2 \

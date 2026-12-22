@@ -41,7 +41,8 @@ def main():
     ap.add_argument("--outputs", default="out/**/*", help="pola file hasil, pisahkan koma")
     ap.add_argument("--workdir", help="subfolder tempat perintah dijalankan")
     ap.add_argument("--timeout", type=float, help="batas detik perintah")
-    ap.add_argument("--exclude", default=".git,node_modules", help="folder yang tidak dikirim")
+    ap.add_argument("--exclude", default=".git,node_modules",
+                    help="nama folder/file atau path relatif yang tidak dikirim, pisahkan koma")
     ap.add_argument("--download", help="folder tujuan hasil; kosong = tidak diunduh")
     ap.add_argument("--no-wait", action="store_true", help="kirim lalu langsung keluar")
     a = ap.parse_args()
@@ -51,7 +52,9 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         bundle = Path(tmp) / f"{src.name}.tar.gz"
         with tarfile.open(bundle, "w:gz") as tar:
-            tar.add(src, arcname=".", filter=lambda ti: None if skip & set(Path(ti.name).parts) else ti)
+            tar.add(src, arcname=".", filter=lambda ti: None if any(
+                x in Path(ti.name).parts or str(Path(ti.name)).startswith(x.rstrip("/"))
+                for x in skip) else ti)
         print(f"bundel {bundle.stat().st_size / 1e6:.1f} MB, mengirim…", file=sys.stderr)
         cmd = ["curl", "-sS", "--fail-with-body", "-X", "POST", f"{a.server}/jobs/bundle",
                "-H", f"x-app: {a.app}", "-F", f"file=@{bundle}",

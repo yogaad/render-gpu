@@ -1,5 +1,5 @@
 # Image worker RunPod Serverless render-gpu: satu image umum untuk semua project.
-# Isi: Python 3.12 + SDK runpod, Node 22, Chromium headless (Remotion/HyperFrames),
+# Isi: Python 3.12 + SDK runpod + Pillow/numpy, Node 22, Chromium headless (Remotion/HyperFrames),
 # ffmpeg Debian (punya h264_nvenc; driver NVENC datang dari host saat runtime).
 # Whisper opsional: docker build --build-arg WITH_WHISPER=1 (image +±3 GB).
 FROM node:22-bookworm-slim AS node
@@ -23,7 +23,8 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
     && node --version && npm --version
 
-RUN pip install --no-cache-dir "runpod>=1.7,<3"
+# pillow + numpy: project yang merender frame dengan Python (mis. story-ai-editor)
+RUN pip install --no-cache-dir "runpod>=1.7,<3" "pillow>=10" "numpy>=1.24"
 
 ARG WITH_WHISPER=0
 # av dipin 13.1.0: faster-whisper 1.x memakai API PyAV yang hilang di av>=14.

@@ -7,10 +7,14 @@ Input job (dikirim server):
   material_url  tautan bahan (bundel .tar.gz / video / audio), opsional
   material_name nama file bahan
   upload_url    tautan unggah hasil (POST ?name=<file>)
+  material_b64  pengganti material_url untuk bahan kecil (< 7 MB), dipakai
+                scripts/tes_endpoint.py; tanpa upload_url hasil ikut balik
+                di output sebagai base64 (batas respons RunPod ±20 MB)
 
 Output: {"ok": true, "kind", "outputs": [{"file", "bytes"}], "gpu", ...}
 atau {"error": "..."} (RunPod menandai job FAILED).
 """
+import base64
 import os
 import re
 import shutil
@@ -25,6 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # ytclip_render, asr
 
+INLINE_MAX = 13 * 1024 * 1024
 on_progress = None          # dipasang mock lokal; di RunPod pakai progress_update
 _gpu = None
 
@@ -150,7 +155,10 @@ def handler(job):
     t0 = time.time()
     try:
         material = None
-        if inp.get("material_url"):
+        if inp.get("material_b64"):
+            material = work / Path(inp.get("material_name") or "bahan").name
+            material.write_bytes(base64.b64decode(inp["material_b64"]))
+        elif inp.get("material_url"):
             report(job, 0.0, "unduh bahan")
             name = Path(inp.get("material_name") or "bahan").name
             material = download(inp["material_url"], work / name)
@@ -171,15 +179,19 @@ def handler(job):
         else:
             raise ValueError(f"kind tidak dikenal: {kind}")
         if outputs:
-            if not inp.get("upload_url"):
-                raise ValueError("upload_url wajib untuk job yang menghasilkan file")
+            inline = not inp.get("upload_url")
+            if inline and sum(p.stat().st_size for p, _ in outputs) > INLINE_MAX:
+                raise ValueError("hasil terlalu besar untuk dikirim di respons; pakai upload_url")
             report(job, 0.98, "unggah hasil")
             extra = {o["file"]: o for o in result.get("outputs") or []}
             listed = []
             for path, name in outputs:
-                upload(inp["upload_url"], path, name)
-                listed.append({**extra.get(name, {}), "file": name,
-                               "bytes": path.stat().st_size})
+                item = {**extra.get(name, {}), "file": name, "bytes": path.stat().st_size}
+                if inline:
+                    item["b64"] = base64.b64encode(path.read_bytes()).decode()
+                else:
+                    upload(inp["upload_url"], path, name)
+                listed.append(item)
             result["outputs"] = listed
         result["gpu"] = gpu_name()
         result["work_s"] = round(time.time() - t0, 2)
