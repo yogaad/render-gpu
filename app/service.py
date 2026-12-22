@@ -36,7 +36,7 @@ def max_exec_s():
 
 
 def is_fallback(gpu):
-    """True bila job jalan di GPU di luar tier pertama (RG_GPU_PRIORITY)."""
+    """True bila job jalan di GPU di luar daftar GPU murah (RG_GPU_PRIORITY)."""
     if not gpu or not config.GPU_PRIORITY:
         return False
     g = gpu.lower()

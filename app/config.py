@@ -33,21 +33,23 @@ DB_PATH = Path(_env("RG_DB", str(DATA_DIR / "render.db")))
 RUNPOD_BACKEND = _env("RG_RUNPOD_BACKEND", "rest")   # rest | mock
 RUNPOD_API_KEY = _env("RUNPOD_API_KEY", "")
 ENDPOINT_ID = _env("RG_ENDPOINT_ID", "")
-# Tarif tertinggi di endpoint ($/jam, tier 24 GB). Dipakai untuk batas biaya
+# Tarif tertinggi di endpoint ($/jam, RTX 4090). Dipakai untuk batas biaya
 # per job, estimasi job antre, dan GPU yang tidak ada di RG_GPU_RATES.
-GPU_RATE_USD_HR = float(_env("RG_GPU_RATE_USD_HR", "0.75"))
+GPU_RATE_USD_HR = float(_env("RG_GPU_RATE_USD_HR", "1.34"))
 # Tarif per GPU, format "nama=tarif,...". Nama dicocokkan sebagian (huruf kecil).
 GPU_RATES = {}
-for _item in _env("RG_GPU_RATES", "RTX 3090=0.75,L4=0.75,RTX A5000=0.75,"
+for _item in _env("RG_GPU_RATES", "RTX 4090=1.34,A40=1.22,RTX A6000=1.22,"
+                  "RTX 3090=0.75,L4=0.75,RTX A5000=0.75,"
                   "RTX 4000 Ada=0.58,RTX A4500=0.58,RTX A4000=0.58").split(","):
     if "=" in _item:
         _name, _rate = _item.split("=", 1)
         GPU_RATES[_name.strip()] = float(_rate)
-# Urutan GPU di endpoint (paling diutamakan dulu). Tier 24 GB dulu (worker
-# priority "Most VRAM"), lalu 16 GB. GPU di luar tier pertama ditandai
-# "fallback" di dashboard.
+# GPU murah (tier 16 GB dan 24 GB). Endpoint memakai worker priority
+# "Availability" (GPU yang kosong dulu); job yang kebagian GPU di luar daftar ini
+# (4090, A40, A6000) ditandai "fallback" di dashboard karena tarifnya lebih mahal.
 GPU_PRIORITY = [g.strip() for g in _env(
-    "RG_GPU_PRIORITY", "RTX 3090,L4,RTX A5000").split(",") if g.strip()]
+    "RG_GPU_PRIORITY", "RTX 3090,L4,RTX A5000,RTX 4000 Ada,RTX A4500,RTX A4000").split(",")
+    if g.strip()]
 IDLE_TIMEOUT_S = float(_env("RG_IDLE_TIMEOUT_S", "5"))
 
 # Alamat yang dipakai worker RunPod untuk menarik bahan & mengunggah hasil

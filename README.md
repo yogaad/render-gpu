@@ -118,12 +118,12 @@ RunPod → Serverless → **New Endpoint** → Custom → Docker image:
 | Setting | Nilai |
 |---|---|
 | Container image | `ghcr.io/yogaad/render-gpu-serverless:<sha>` (pakai tag sha, bukan `latest`) |
-| GPU | tier 24 GB ($0,75/jam: RTX 3090, L4, A5000) + tier 16 GB ($0,58/jam: RTX 4000 Ada, A4500, A4000) sebagai cadangan |
-| Worker priority | Most VRAM (24 GB dicoba dulu, 16 GB kalau 24 GB penuh) |
+| GPU (Previous generation) | 16 GB $0,58 (RTX 4000 Ada, A4500, A4000), 24 GB $0,75 (RTX 3090, L4, A5000), 24 GB PRO $1,34 (RTX 4090), 48 GB $1,22 (A40, A6000) |
+| Worker priority | Availability (GPU yang stoknya kosong dipakai dulu) |
 | Active (min) workers | 0 |
 | Max workers | 1 |
 | Idle timeout | 5 detik |
-| Execution timeout | 3100 detik (batas atas; server mengirim batas per job ±2395 detik = $0,50 di $0,75/jam) |
+| Execution timeout | 3100 detik (batas atas; server mengirim batas per job ±1338 detik = $0,50 di $1,34/jam) |
 | FlashBoot | aktif |
 | Container disk | 20 GB |
 
@@ -142,8 +142,12 @@ Endpoint yang dipakai sekarang: `render-gpu`, ID `o3qnd6c271n96f`.
 
 Biaya per job dihitung dengan tarif GPU yang benar-benar dipakai (`RG_GPU_RATES`). GPU
 yang belum diketahui, job antre, dan batas $0,50 per job pakai tarif tertinggi
-(`RG_GPU_RATE_USD_HR`, $0,75). Dashboard menandai job sebagai *fallback* kalau GPU-nya di
-luar `RG_GPU_PRIORITY` (tier 24 GB). Kalau GPU di endpoint diubah, samakan kedua variabel itu.
+(`RG_GPU_RATE_USD_HR`, $1,34), jadi satu job paling lama ±22 menit. Dashboard menandai job
+sebagai *fallback* kalau kebagian GPU mahal (di luar `RG_GPU_PRIORITY`, yaitu 4090, A40,
+A6000). Kalau GPU di endpoint diubah, samakan kedua variabel itu.
+
+RTX PRO 4500 Blackwell ($1,15/jam di harga pod) tidak ada di pilihan Serverless, jadi tidak
+dipasang. GPU "Latest generation" (32 GB $1,89, dst.) juga tidak dipakai.
 
 ## 4. Kirim job dari project lain
 

@@ -11,16 +11,16 @@ def test_fallback_gpu_terlihat_di_dashboard(http):
     r = http.post("/jobs", headers={"x-app": "mystery"},
                   json={"kind": "bundle", "label": "ep06", "material_path": str(tar),
                         "params": {"command": "bash render.sh",
-                                   "_mock_gpu": "NVIDIA RTX A4500"}})
+                                   "_mock_gpu": "NVIDIA GeForce RTX 4090"}})
     assert r.status_code == 201, r.text
     job = wait_job(http, r.json()["id"])
-    assert job["status"] == "done" and job["gpu"] == "NVIDIA RTX A4500"
+    assert job["status"] == "done" and job["gpu"] == "NVIDIA GeForce RTX 4090"
 
     d = http.get("/api/dashboard").json()
     row = next(j for j in d["jobs"] if j["id"] == job["id"])
     assert row["fallback"] is True and row["outputs"] == ["out__a.txt"]
     assert any(p["app"] == "mystery" and p["today"] >= 1 for p in d["projects"])
-    assert any(g["gpu"] == "NVIDIA RTX A4500" and g["fallback"] for g in d["gpus"])
+    assert any(g["gpu"] == "NVIDIA GeForce RTX 4090" and g["fallback"] for g in d["gpus"])
     assert d["totals"]["done_today"] >= 1 and d["balance"]["usd"] == 9.0
     assert len(d["days"]) == 7
 
@@ -42,16 +42,21 @@ def test_estimasi_dari_rata_rata_job_sebelumnya(http):
 
 
 def test_fallback_flag():
-    # tier 24 GB = pilihan pertama; tier 16 GB = cadangan
+    # GPU murah (16 GB, 24 GB) bukan fallback; 4090, A40, A6000 = fallback (mahal)
     assert service.is_fallback("NVIDIA GeForce RTX 3090") is False
     assert service.is_fallback("NVIDIA L4") is False
-    assert service.is_fallback("NVIDIA RTX A5000") is False
-    assert service.is_fallback("NVIDIA RTX 4000 Ada Generation") is True
-    assert service.is_fallback("NVIDIA RTX A4000") is True
+    assert service.is_fallback("NVIDIA RTX 4000 Ada Generation") is False
+    assert service.is_fallback("NVIDIA RTX A4000") is False
+    assert service.is_fallback("NVIDIA GeForce RTX 4090") is True
+    assert service.is_fallback("NVIDIA A40") is True
+    assert service.is_fallback("NVIDIA RTX A6000") is True
     assert service.is_fallback(None) is False
 
 
 def test_tarif_per_gpu():
+    assert service.rate_for("NVIDIA GeForce RTX 4090") == 1.34
+    assert service.rate_for("NVIDIA A40") == 1.22
+    assert service.rate_for("NVIDIA RTX A6000") == 1.22
     assert service.rate_for("NVIDIA GeForce RTX 3090") == 0.75
     assert service.rate_for("NVIDIA RTX 4000 Ada Generation") == 0.58
     assert service.rate_for("NVIDIA RTX A4000") == 0.58     # bukan ketukar dengan "RTX 4000 Ada"
