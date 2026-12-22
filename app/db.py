@@ -253,3 +253,8 @@ def set_cloud(app, on):
 
 def all_projects():
     return _all("SELECT * FROM projects")
+
+
+def project_cloud(app):
+    row=_db.execute('SELECT cloud FROM projects WHERE app=?',(app,)).fetchone()
+    return bool(row and row[0])

@@ -169,9 +169,10 @@ def tick():
         if len(running) >= config.MAX_IN_FLIGHT:
             break
         need = cost_of(job["est_s"] or 0)
-        if _committed_usd(running) + need > config.MAX_DAY_USD:
+        limit = config.MAX_DAY_USD * (10 if db.project_cloud('limit-lebih') else 1)
+        if _committed_usd(running) + need > limit:
             _finish(job, "fallback",
-                    error=f"batas biaya harian ${config.MAX_DAY_USD:.2f} tercapai")
+                    error=f"batas biaya harian ${limit:.2f} tercapai")
             continue
         dispatch(job)
         running = db.jobs_with_status("running")
