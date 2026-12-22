@@ -25,11 +25,12 @@ render, dan worker mati sendiri setelah 5 detik menganggur (tidak ditagih saat d
 | `app/` | server FastAPI: API job, loop pengirim ke RunPod, dashboard (`app/static/dashboard.html`) |
 | `worker/` | image RunPod Serverless: `handler.py`, render ytclip (`ytclip_render.py`), Whisper opsional (`asr.py`) |
 | `scripts/kirim_job.py` | CLI untuk project lain: bungkus folder, kirim, tunggu, unduh hasil |
-| `scripts/tes_endpoint.py` | tes endpoint RunPod langsung tanpa server (bundel kecil, hasil di respons) |
+| `scripts/runpod_job.py` | kirim job langsung ke endpoint RunPod tanpa server (bundel maks 7 MB), log per job, kirim log ke dashboard |
+| `templates/render-cloud.yml` | template GitHub Actions untuk project lain: cek saklar, kirim, simpan hasil + log |
 | `tests/` | tes end-to-end lokal dengan RunPod tiruan (tanpa biaya) |
 | `docker-compose.yml`, `Dockerfile` | menjalankan server di imeijistudio |
 | `deploy/nginx-rungpu.conf` | nginx untuk domain publik `rungpu.imeijistudio.org` |
-| `.github/workflows/` | `deploy.yml` (deploy server saat push `master`), `build-worker-image.yml` (build image worker, manual) |
+| `.github/workflows/` | `deploy.yml` (deploy server saat push `master`), `build-worker-image.yml` (build image worker, manual), `setup-rungpu.yml` (pasang nginx + TLS rungpu, manual, sekali) |
 
 ## 1. Siapkan server
 
@@ -37,16 +38,26 @@ render, dan worker mati sendiri setelah 5 detik menganggur (tidak ditagih saat d
 
    ```bash
    mkdir -p ~/.config/render-gpu
-   nano ~/.config/render-gpu/dispatcher.env     # RUNPOD_API_KEY, RG_ENDPOINT_ID, RG_PUBLIC_BASE
+   nano ~/.config/render-gpu/dispatcher.env     # RUNPOD_API_KEY dan RG_API_KEY
    chmod 600 ~/.config/render-gpu/dispatcher.env
+   sudo docker compose up -d                    # baca ulang env
    ```
 
-   Variabel lama versi pod (RG_EXECUTOR, RG_POD_IMAGE, dll.) boleh dibiarkan, tidak dibaca lagi.
+   Yang wajib diisi di file itu hanya dua kunci: `RUNPOD_API_KEY` (dari RunPod → Settings →
+   API Keys) dan `RG_API_KEY` (acak panjang, mis. `openssl rand -hex 32`). `RG_ENDPOINT_ID`,
+   `RG_PUBLIC_BASE` dan tarif sudah diisi di `docker-compose.yml`. Variabel lama versi pod
+   (RG_EXECUTOR, RG_POD_IMAGE, dll.) boleh dibiarkan, tidak dibaca lagi.
 
 2. Buka domain publik `rungpu.imeijistudio.org` (A record ke 103.210.69.40, **DNS only**,
    bukan awan oranye Cloudflare, karena proxy Cloudflare menolak unggahan di atas 100 MB).
    Worker RunPod menarik bahan dan mengunggah hasil lewat `/f/{token}`, dan project lain
    mengirim job lewat API dengan `RG_API_KEY`. Dashboard tidak dibuka ke publik.
+
+   Pasang sekali lewat workflow `setup-rungpu` (GitHub → Actions → setup-rungpu → Run
+   workflow, branch `master`). Workflow itu jalan di runner server, mengecek DNS, berhenti
+   kalau `rungpu` sudah dipakai config nginx lain, memasang `deploy/nginx-rungpu.conf`
+   tanpa menimpa file lain, mengecek `nginx -t`, lalu `certbot --nginx` (akun Let's Encrypt
+   yang sudah ada). Cara manualnya sama:
 
    ```bash
    sudo cp deploy/nginx-rungpu.conf /etc/nginx/sites-available/rungpu
@@ -55,16 +66,15 @@ render, dan worker mati sendiri setelah 5 detik menganggur (tidak ditagih saat d
    sudo certbot --nginx -d rungpu.imeijistudio.org     # TLS + redirect ke https
    ```
 
-   Lalu di env: `RG_PUBLIC_BASE=https://rungpu.imeijistudio.org/f` dan isi `RG_API_KEY`
-   (acak panjang, mis. `openssl rand -hex 32`). Tanpa `RG_API_KEY`, API di domain publik
-   ditutup (503) dan hanya `/f/` yang jalan.
+   Tanpa `RG_API_KEY`, API di domain publik ditutup (503); `/f/` dan `/health` ringkas tetap jalan.
 
    Yang terjadi di domain publik (nginx mengirim header `X-RG-Public: 1`):
 
    | Path | Lewat rungpu |
    |---|---|
    | `/f/{token}` | terbuka, token sekali pakai per job |
-   | `/jobs...`, `GET /projects/{app}/cloud`, `/health` | wajib `Authorization: Bearer <RG_API_KEY>` |
+   | `/health` | tanpa kunci: cuma `ok`, versi, `api_key_set`; dengan kunci: lengkap |
+   | `/jobs...`, `GET /projects/{app}/cloud` | wajib `Authorization: Bearer <RG_API_KEY>` |
    | `/`, `/api/dashboard`, `/docs`, `POST /projects/{app}/cloud` | ditolak (404), hanya lewat tunnel |
 
    Cek dari laptop setelah dipasang:
@@ -141,15 +151,17 @@ RunPod → Serverless → **New Endpoint** → Custom → Docker image:
 
 Salin Endpoint ID ke `RG_ENDPOINT_ID`, restart server (`sudo docker compose up -d`).
 
-**Tes endpoint sebelum server siap.** `scripts/tes_endpoint.py` mengirim bundel langsung
-di request dan menerima hasil di respons (bundel maks 7 MB, hasil maks 13 MB):
+**Kirim langsung ke endpoint tanpa server.** `scripts/runpod_job.py` mengirim bundel di
+dalam request dan menerima hasil di respons (bundel maks 7 MB, hasil maks 13 MB). Tiap job
+menulis satu baris log (lihat bagian 7) dan, kalau `RENDER_GPU_URL` + `RG_API_KEY` diisi,
+mengirimnya ke dashboard:
 
 ```bash
-RUNPOD_API_KEY=... python3 scripts/tes_endpoint.py --endpoint <id> --dir ~/story-ai-editor \
-  --exclude ".git,tools,docs,tests,skill,work,output,fonts/NotoColorEmoji.ttf" \
-  --command '[ -f fonts/NotoColorEmoji.ttf ] || ln -s /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf fonts/NotoColorEmoji.ttf; JOBS=$(nproc) ./render.sh --tanpa-preview 2' \
-  --outputs "output/part2_R2_v2.mp4,output/part2_sheet.png" --out ./hasil-tes
+RUNPOD_API_KEY=... python3 scripts/runpod_job.py --endpoint o3qnd6c271n96f --app story-ai \
+  --label part2 --dir ~/story-ai-editor --exclude ".git,tools,docs,tests,skill,work,output" \
+  --command "bash render.sh --tanpa-preview 2" --outputs "output/*.mp4,output/*_sheet.png" --out ./hasil
 ```
+
 Endpoint yang dipakai sekarang: `render-gpu`, ID `o3qnd6c271n96f`.
 
 Biaya per job dihitung dengan tarif GPU yang benar-benar dipakai (`RG_GPU_RATES`). GPU
@@ -268,13 +280,27 @@ fi
 Pakai tag image yang sama dengan endpoint supaya hasil cloud dan lokal identik. Nama
 project: huruf, angka, `.`, `_`, `-`, maks 64 karakter (sama dengan header `x-app`).
 
+### Dari GitHub Actions
+
+Salin `templates/render-cloud.yml` ke `<project>/.github/workflows/` dan
+`scripts/kirim_job.py` ke `<project>/tools/`, isi bagian ISI (nama project, perintah,
+pola hasil). Tambah satu secret di repo project: GitHub → repo → Settings → Secrets and
+variables → Actions → New repository secret, nama `RG_API_KEY`, isi sama dengan
+`RG_API_KEY` di server. Kunci RunPod tidak perlu ada di GitHub.
+
+Jalankan dari tab Actions → render-cloud → Run workflow. Saklar cloud mati atau server
+tidak terhubung: job selesai dengan catatan "render lokal" dan tidak ada yang dikirim ke
+RunPod. Hasil dan `runpod-log.jsonl` tersimpan sebagai artifact 30 hari. Runner GitHub
+hanya punya isi repo, jadi bahan yang tidak masuk git (mis. rekaman video) tetap dikirim
+dari mesin yang menyimpannya dengan `kirim_job.py`.
+
 ## 5. API
 
 | Method | Path | Fungsi |
 |---|---|---|
 | GET | `/` | dashboard |
 | GET | `/api/dashboard` | data dashboard (JSON) |
-| GET | `/health` | status server, biaya hari ini |
+| GET | `/health` | status server, biaya hari ini (lewat domain publik tanpa kunci: ringkas) |
 | POST | `/jobs/bundle` | multipart: `file`, `command`, `outputs`, `label`, `workdir`, `timeout_s`, `env` |
 | POST | `/jobs` | JSON `{kind, material_path, params, label}` untuk file yang sudah ada di server |
 | GET | `/jobs/{id}` | status + hasil |
@@ -284,6 +310,7 @@ project: huruf, angka, `.`, `_`, `-`, maks 64 karakter (sama dengan header `x-ap
 | GET | `/projects/{app}/cloud` | status saklar render cloud (project baru otomatis terdaftar, mati); butuh kunci kalau `RG_API_KEY` diisi |
 | POST | `/projects/{app}/cloud` | JSON `{"cloud": true\|false}`, dipakai saklar dashboard |
 | POST | `/v1/audio/transcriptions` | transkripsi sinkron kompatibel OpenAI (butuh `RG_ASR_ENABLED=1`) |
+| POST | `/jobs/external` | catat job RunPod yang dikirim langsung (`runpod_job.py`): `app`, `runpod_id`, `status` (done/failed/cancelled/timeout), `submitted_at`, `delay_s`, `exec_s`, `gpu`, `nvenc`, `cost_usd`, `error`, `outputs`. Kirim ulang `runpod_id` yang sama = update |
 | GET/POST | `/f/{token}` | tautan sementara untuk worker (tarik bahan, unggah hasil) |
 
 Header `x-app` = nama project di dashboard. Kalau `RG_API_KEY` diisi, `POST /jobs*` dan
@@ -313,12 +340,19 @@ Satu halaman (desain opsi C, ringkas satu layar), segar otomatis tiap 3 detik:
 - tabel project: saklar render cloud (Cloud/Lokal), render hari ini, 7 hari, biaya 7 hari,
   rata-rata durasi, render terakhir
 
+`/api/dashboard` juga memuat ringkasan 7 hari (`days[]`): jumlah job, gagal, biaya,
+rata-rata waktu tunggu dan waktu kerja, job yang jatuh ke libx264, dan periode **down**
+(`down[]` jam mulai-selesai, `down_minutes`). Job dihitung down kalau antre lebih dari
+`RG_DOWN_DELAY_S` (600 detik) atau gagal/timeout sebelum dapat GPU; periode yang tumpang
+tindih digabung. Job dari GitHub Actions dan `runpod_job.py` (sumber `external`) ikut di
+antrean, biaya dan ringkasan ini. Tampilan tabel down di halaman dashboard belum dibuat.
+
 Estimasi durasi = rata-rata 10 job selesai terakhir dari project dan jenis yang sama.
 Di layar HP, tabel berubah jadi kartu per baris.
 
 ## 7. Biaya dan batas
 
-- Biaya per job = (waktu kerja worker + idle 5 detik) × `RG_GPU_RATE_USD_HR`. Ini
+- Biaya per job = (waktu kerja worker + idle 5 detik) × tarif GPU yang dipakai (`RG_GPU_RATES`). Ini
   estimasi. Waktu boot worker tidak terbaca terpisah dari waktu antre, jadi tidak
   dihitung. Angka pasti ada di saldo RunPod (ikut tampil di dashboard).
 - Batas per job `RG_MAX_JOB_USD` ($0,50): dikirim ke RunPod sebagai execution timeout,
@@ -329,6 +363,26 @@ Di layar HP, tabel berubah jadi kartu per baris.
   supaya batas harian dicek sebelum job dikirim.
 - Bundel dan hasil dihapus setelah `RG_KEEP_DAYS` (7) hari. File di volume ytclip tidak
   pernah disentuh.
+
+### Log per job
+
+Server mencatat semua job di database; `kirim_job.py --log` dan `runpod_job.py --log`
+juga menulis satu baris JSON per job:
+
+| Kolom | Isi |
+|---|---|
+| `submitted_at` / `finished_at` | waktu kirim / selesai (epoch) |
+| `delay_s` | waktu tunggu di RunPod (antre + boot worker), dari `delayTime` |
+| `exec_s` | waktu kerja worker, dari `executionTime` |
+| `gpu` | GPU yang dipakai |
+| `nvenc` | `true` NVENC, `false` jatuh ke libx264 |
+| `cost_usd` | (waktu kerja + idle 5 dtk) × tarif GPU itu |
+| `status`, `error` | done / failed / cancelled / timeout + pesan error |
+| `runpod_id`, `outputs` | ID job RunPod, file hasil |
+
+`runpod_job.py` membatalkan job yang antre lebih dari `--max-queue` (1800 detik) dan
+mencatatnya `timeout` (dihitung down). Log yang belum masuk dashboard (server mati) diberi
+`"sent": false`; kirim ulang dengan `runpod_job.py --resend runpod-log.jsonl`.
 
 ## 8. Tes lokal
 

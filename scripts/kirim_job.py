@@ -8,6 +8,10 @@ Hanya butuh Python 3 + curl. Contoh (Remotion):
       --outputs "out/*.mp4" --download ./hasil
 
 Folder .git dan node_modules tidak ikut dikirim (ubah dengan --exclude).
+
+--cloud-check: tanya saklar render cloud project dulu. Saklar mati atau server tidak
+bisa dihubungi -> tidak kirim, keluar dengan kode 3 (project render lokal).
+--log: tambah satu baris JSON per job (waktu kirim, tunggu, kerja, GPU, NVENC, biaya, status).
 """
 import argparse
 import json
@@ -49,7 +53,21 @@ def main():
                     help="nama folder/file atau path relatif yang tidak dikirim, pisahkan koma")
     ap.add_argument("--download", help="folder tujuan hasil; kosong = tidak diunduh")
     ap.add_argument("--no-wait", action="store_true", help="kirim lalu langsung keluar")
+    ap.add_argument("--cloud-check", action="store_true",
+                    help="tanya saklar render cloud dulu; mati/tak terhubung -> keluar kode 3")
+    ap.add_argument("--log", help="file JSON lines untuk catatan job (mis. runpod-log.jsonl)")
     a = ap.parse_args()
+
+    if a.cloud_check:
+        try:
+            on = api(a.server, f"/projects/{urllib.parse.quote(a.app)}/cloud", a.key)["cloud"]
+        except Exception as e:          # server mati / kunci salah -> render lokal
+            print(f"peringatan: saklar render cloud tidak bisa dicek ({e})", file=sys.stderr)
+            on = False
+        if not on:
+            print(f"render cloud {a.app} mati atau server tidak terhubung: tidak kirim",
+                  file=sys.stderr)
+            sys.exit(3)
 
     src = Path(a.dir).expanduser().resolve()
     skip = {x.strip() for x in a.exclude.split(",") if x.strip()}
@@ -86,6 +104,14 @@ def main():
         if job["status"] not in ("queued", "running"):
             break
         time.sleep(3)
+    if a.log:
+        rec = {k: job.get(k) for k in ("id", "app", "label", "status", "runpod_id", "gpu",
+                                       "delay_s", "exec_s", "cost_usd", "error",
+                                       "created_at", "started_at", "finished_at")}
+        rec["nvenc"] = (job.get("result") or {}).get("nvenc")
+        rec["outputs"] = [o["file"] for o in (job.get("result") or {}).get("outputs") or []]
+        with open(a.log, "a") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     if job["status"] != "done":
         sys.exit(f"job {job['status']}: {job.get('error')}")
     print(f"selesai, biaya ± ${job['cost_usd']:.3f}, GPU {job.get('gpu')}", file=sys.stderr)

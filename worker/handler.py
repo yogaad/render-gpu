@@ -8,7 +8,7 @@ Input job (dikirim server):
   material_name nama file bahan
   upload_url    tautan unggah hasil (POST ?name=<file>)
   material_b64  pengganti material_url untuk bahan kecil (< 7 MB), dipakai
-                scripts/tes_endpoint.py; tanpa upload_url hasil ikut balik
+                scripts/runpod_job.py; tanpa upload_url hasil ikut balik
                 di output sebagai base64 (batas respons RunPod ±20 MB)
 
 Output: {"ok": true, "kind", "outputs": [{"file", "bytes"}], "gpu", ...}

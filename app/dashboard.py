@@ -29,8 +29,38 @@ def _job_row(j):
             "dispatch_s": j["dispatch_s"], "delay_s": j["delay_s"], "exec_s": j["exec_s"],
             "est_s": j["est_s"], "cost_usd": j["cost_usd"] or 0,
             "created_at": j["created_at"], "started_at": j["started_at"],
-            "finished_at": j["finished_at"],
+            "finished_at": j["finished_at"], "source": j.get("source") or "server",
+            "nvenc": None if j.get("nvenc") is None else bool(j["nvenc"]),
             "outputs": [o.get("file") for o in result.get("outputs") or []]}
+
+
+def _is_down(j):
+    """Job yang menandai RunPod tidak melayani: antre terlalu lama, atau gagal/timeout
+    sebelum dapat GPU."""
+    if (j["delay_s"] or 0) > config.DOWN_DELAY_S:
+        return True
+    return j["status"] in ("failed", "timeout") and not j["gpu"] and not j["exec_s"]
+
+
+def down_periods(jobs, start, end):
+    """Gabungkan periode down (mulai kirim sampai dapat GPU / berhenti) di rentang [start, end)."""
+    spans = []
+    for j in jobs:
+        if not _is_down(j):
+            continue
+        a = j["created_at"]
+        b = a + j["delay_s"] if j["delay_s"] else (j["finished_at"] or a)
+        a, b = max(a, start), min(b, end)
+        if b > a:
+            spans.append([a, b])
+    spans.sort()
+    merged = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    return [{"from": round(a), "to": round(b), "minutes": round((b - a) / 60, 1)} for a, b in merged]
 
 
 def _avg(vals):
@@ -106,9 +136,19 @@ def build():
     days = []
     for i in range(6, -1, -1):
         start = today - i * 86400
+        end = start + 86400
+        dj = [j for j in jobs if start <= j["created_at"] < end]
+        down = down_periods(jobs, start, end)
         days.append({"day": time.strftime("%Y-%m-%d", time.gmtime(start + 7 * 3600)),
                      "cost": round(sum(j["cost_usd"] or 0 for j in jobs
-                                       if start <= (j["finished_at"] or 0) < start + 86400), 4)})
+                                       if start <= (j["finished_at"] or 0) < end), 4),
+                     "jobs": len(dj),
+                     "failed": sum(1 for j in dj if j["status"] in ("failed", "fallback", "timeout")),
+                     "avg_delay_s": _avg([j["delay_s"] for j in dj]),
+                     "avg_exec_s": _avg([j["exec_s"] for j in dj]),
+                     "libx264_jobs": sum(1 for j in dj if j.get("nvenc") == 0),
+                     "down_minutes": round(sum(d["minutes"] for d in down), 1),
+                     "down": down})
 
     balance = _cached("balance", 60, lambda: {"usd": client().balance()})
     health = _cached("health", 10, lambda: client().health())
@@ -130,7 +170,7 @@ def build():
         "balance": {"usd": bal, "hours_left": round(bal / config.GPU_RATE_USD_HR, 1)
                     if isinstance(bal, (int, float)) else None},
         "endpoint": health,
-        "setup": {"rate_usd_hr": config.GPU_RATE_USD_HR, "gpu_priority": config.GPU_PRIORITY,
+        "setup": {"rate_usd_hr": config.GPU_RATE_USD_HR, "down_delay_s": config.DOWN_DELAY_S, "gpu_priority": config.GPU_PRIORITY,
                   "idle_s": config.IDLE_TIMEOUT_S, "backend": config.RUNPOD_BACKEND},
         "jobs": rows,
         "projects": project_rows,

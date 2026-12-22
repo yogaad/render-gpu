@@ -1,0 +1,72 @@
+name: setup-rungpu
+
+# Sekali jalan (manual): pasang nginx + sertifikat TLS untuk rungpu.imeijistudio.org
+# di server imeijistudio. Tidak menimpa config nginx lain:
+# - berhenti kalau ada config lain yang sudah memakai server_name rungpu
+# - file kita hanya dipasang kalau belum ada (certbot mengubahnya setelah ini)
+# - kalau `nginx -t` gagal, file kita dilepas lagi dan nginx tidak di-reload
+# certbot memakai akun Let's Encrypt yang sudah ada di server; kalau belum ada akun,
+# langkah sertifikat gagal dan HTTP tetap jalan.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-render-gpu
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    if: github.ref == 'refs/heads/master'
+    runs-on: [self-hosted, render-gpu]
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: /home/imeijistudio/render-gpu
+    env:
+      DOMAIN: rungpu.imeijistudio.org
+    steps:
+      - name: Cek DNS menunjuk server ini
+        run: |
+          getent hosts "$DOMAIN" || { echo "GAGAL: DNS $DOMAIN belum ada"; exit 1; }
+          ip=$(getent hosts "$DOMAIN" | awk '{print $1}' | head -1)
+          echo "DNS $DOMAIN -> $ip"
+          ip -4 addr | grep -q "inet $ip/" || curl -fsS --max-time 5 https://api.ipify.org | grep -qx "$ip" \
+            || { echo "GAGAL: $DOMAIN tidak menunjuk ke server ini (mungkin lewat proxy Cloudflare)"; exit 1; }
+
+      - name: Pasang config nginx tanpa menimpa yang lain
+        run: |
+          if [ -d /etc/nginx/sites-available ]; then
+            AV=/etc/nginx/sites-available/rungpu; EN=/etc/nginx/sites-enabled/rungpu
+          else
+            AV=/etc/nginx/conf.d/rungpu.conf; EN=
+          fi
+          lain=$(sudo grep -rlE "server_name[^;]*\b$DOMAIN\b" /etc/nginx/ 2>/dev/null | grep -v -e "^$AV$" -e "^$EN$" || true)
+          if [ -n "$lain" ]; then echo "GAGAL: $DOMAIN sudah dipakai config lain: $lain"; exit 1; fi
+          if sudo test -e "$AV"; then
+            echo "$AV sudah ada, tidak ditimpa"
+          else
+            sudo cp deploy/nginx-rungpu.conf "$AV"
+            echo "dipasang: $AV"
+          fi
+          if [ -n "$EN" ] && ! sudo test -e "$EN"; then sudo ln -s "$AV" "$EN"; fi
+          if ! sudo nginx -t; then
+            echo "GAGAL: nginx -t, config rungpu dilepas lagi"
+            [ -n "$EN" ] && sudo rm -f "$EN" || sudo mv "$AV" "$AV.gagal"
+            exit 1
+          fi
+          sudo systemctl reload nginx
+
+      - name: Sertifikat TLS (certbot)
+        run: |
+          if sudo test -d "/etc/letsencrypt/live/$DOMAIN"; then
+            echo "sertifikat sudah ada"
+          else
+            sudo certbot --nginx -d "$DOMAIN" --non-interactive --redirect --keep-until-expiring
+          fi
+          sudo nginx -t && sudo systemctl reload nginx
+
+      - name: Cek dari luar
+        run: |
+          sleep 2
+          curl -fsS "https://$DOMAIN/health"; echo

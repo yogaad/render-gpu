@@ -1,0 +1,65 @@
+# Template GitHub Actions: render project lewat render-gpu (RunPod Serverless).
+# Salin ke <project>/.github/workflows/render-cloud.yml, salin juga
+# render-gpu/scripts/kirim_job.py ke <project>/tools/kirim_job.py, lalu ubah bagian ISI.
+# Secret repo yang dibutuhkan: RG_API_KEY (kunci server render-gpu). Kunci RunPod
+# tidak perlu ada di GitHub; server render-gpu yang memegangnya.
+#
+# Alur: tanya saklar render cloud project di dashboard.
+#   nyala            -> bundel repo dikirim ke server, server kirim ke RunPod, hasil diunduh
+#   mati / server mati -> tidak kirim ke RunPod, job selesai dengan catatan "render lokal"
+# Log job (waktu kirim, tunggu, kerja, GPU, NVENC/libx264, biaya, status, error) tercatat
+# di dashboard dan disimpan juga sebagai artifact runpod-log.jsonl.
+name: render-cloud
+
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: "nama job, mis. part2"
+        required: true
+
+concurrency:
+  group: render-cloud
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RENDER_GPU_URL: https://rungpu.imeijistudio.org
+      RG_API_KEY: ${{ secrets.RG_API_KEY }}
+      # ---- ISI: sesuaikan per project ----
+      RG_APP: nama-project
+      RG_COMMAND: bash render.sh
+      RG_OUTPUTS: out/**/*
+      RG_EXCLUDE: .git,node_modules
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Kirim ke render-gpu (kalau saklar cloud nyala)
+        id: kirim
+        env:
+          LABEL: ${{ inputs.label }}
+        run: |
+          set +e
+          python3 tools/kirim_job.py --app "$RG_APP" --label "$LABEL" --dir . \
+            --command "$RG_COMMAND" --outputs "$RG_OUTPUTS" --exclude "$RG_EXCLUDE" \
+            --cloud-check --log runpod-log.jsonl --download hasil
+          code=$?
+          if [ "$code" = 3 ]; then
+            echo "::notice::Render cloud $RG_APP mati atau server tidak terhubung: tidak dikirim ke RunPod, render lokal seperti biasa."
+            exit 0
+          fi
+          exit $code
+
+      - name: Simpan hasil dan log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-${{ inputs.label }}
+          path: |
+            hasil/
+            runpod-log.jsonl
+          if-no-files-found: ignore
+          retention-days: 30

@@ -51,7 +51,7 @@ async def public_guard(request: Request, call_next):
     if request.headers.get("x-rg-public") != "1":
         return await call_next(request)
     path = request.url.path
-    if path.startswith("/f/"):
+    if path.startswith("/f/") or path == "/health":     # /health publik versi ringkas
         return await call_next(request)
     if PUBLIC_HIDDEN.match(path) or (request.method == "POST" and path.startswith("/projects/")):
         return JSONResponse(status_code=404, content={"detail": "tidak tersedia lewat domain publik"})
@@ -107,7 +107,16 @@ def dashboard_data():
 
 
 @app.get("/health")
-def health():
+def health(request: Request):
+    if request.headers.get("x-rg-public") == "1":
+        try:
+            _check_key(request)
+            full = bool(config.API_KEY)
+        except HTTPException:
+            full = False
+        if not full:       # tanpa kunci: cukup tanda hidup, tanpa angka biaya
+            return {"ok": True, "version": config.APP_VERSION,
+                    "api_key_set": bool(config.API_KEY), "endpoint_set": bool(config.ENDPOINT_ID)}
     running = db.jobs_with_status("running")
     queued = db.jobs_with_status("queued")
     return {"ok": True, "version": config.APP_VERSION, "deployed_at": config.APP_DEPLOYED_AT,
@@ -202,6 +211,33 @@ async def create_bundle_job(request: Request):
     _new(_caller(request, form.get("app")), "bundle", params, dest,
          label=form.get("label"), jid=jid)
     return {"id": jid, "status": "queued"}
+
+
+@app.post("/jobs/external", status_code=201)
+def record_external_job(body: dict, request: Request):
+    """Catat job RunPod yang dikirim langsung dari luar (scripts/runpod_job.py, GitHub Actions)
+    supaya biaya, waktu tunggu, waktu kerja dan periode down ikut tampil di dashboard."""
+    _check_key(request)
+    try:
+        rec = {"app": _app_name(str(body["app"])), "runpod_id": str(body["runpod_id"])[:80],
+               "status": str(body["status"]), "submitted_at": float(body["submitted_at"])}
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(400, "wajib: app, runpod_id, status, submitted_at")
+    if rec["status"] not in db.EXTERNAL_STATUS:
+        raise HTTPException(400, f"status harus salah satu dari {', '.join(db.EXTERNAL_STATUS)}")
+    for k in ("delay_s", "exec_s", "cost_usd", "finished_at"):
+        if body.get(k) is not None:
+            try:
+                rec[k] = float(body[k])
+            except (TypeError, ValueError):
+                raise HTTPException(400, f"{k} harus angka")
+    for k in ("label", "gpu", "error", "kind"):
+        if body.get(k) is not None:
+            rec[k] = str(body[k])[:3000 if k == "error" else 120]
+    rec["nvenc"] = body.get("nvenc")
+    rec["outputs"] = [str(o)[:200] for o in (body.get("outputs") or [])][:50]
+    jid, new = db.record_external(rec)
+    return {"id": jid, "new": new}
 
 
 def _job_or_404(job_id):

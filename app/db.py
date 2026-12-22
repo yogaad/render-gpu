@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   batch_id TEXT,
   dedupe_key TEXT,
   cancel_requested INTEGER DEFAULT 0,
+  source TEXT DEFAULT 'server',     -- server | external (dicatat dari luar, mis. GitHub Actions)
+  nvenc INTEGER,                    -- 1 NVENC jalan di worker, 0 jatuh ke libx264
   created_at REAL NOT NULL,
   started_at REAL,
   finished_at REAL,
@@ -59,11 +61,18 @@ CREATE TABLE IF NOT EXISTS projects (
 ACTIVE = ("queued", "running")
 
 
+MIGRATIONS = {"source": "TEXT DEFAULT 'server'", "nvenc": "INTEGER"}
+
+
 def _conn():
     c = sqlite3.connect(str(config.DB_PATH), check_same_thread=False)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA journal_mode=WAL")
     c.executescript(SCHEMA)
+    cols = {r["name"] for r in c.execute("PRAGMA table_info(jobs)")}
+    for col, typ in MIGRATIONS.items():          # database lama dari versi sebelumnya
+        if col not in cols:
+            c.execute(f"ALTER TABLE jobs ADD COLUMN {col} {typ}")
     c.commit()
     return c
 
@@ -101,6 +110,40 @@ def new_job(app, kind, params=None, material_path=None, label=None,
           (jid, app, kind, label, json.dumps(params or {}), material_path,
            batch_id, dedupe_key, est_s, now, now))
     return jid
+
+
+EXTERNAL_STATUS = ("done", "failed", "cancelled", "timeout")
+
+
+def record_external(rec):
+    """Catat job RunPod yang dikirim dari luar server (mis. GitHub Actions).
+    Kunci unik: runpod_id, jadi kirim ulang log yang sama tidak menggandakan job."""
+    old = _one("SELECT id FROM jobs WHERE runpod_id=?", (rec["runpod_id"],))
+    jid = old["id"] if old else new_id()
+    created = float(rec["submitted_at"])
+    delay = rec.get("delay_s")
+    exe = rec.get("exec_s")
+    started = created + delay if delay is not None else None
+    finished = rec.get("finished_at") or (started + (exe or 0) if started is not None else time.time())
+    fields = {"app": rec["app"], "kind": rec.get("kind") or "bundle", "label": rec.get("label"),
+              "status": rec["status"], "runpod_id": rec["runpod_id"], "gpu": rec.get("gpu"),
+              "delay_s": delay, "exec_s": exe, "cost_usd": rec.get("cost_usd") or 0,
+              "error": rec.get("error"), "nvenc": None if rec.get("nvenc") is None else int(bool(rec["nvenc"])),
+              "result_json": json.dumps({"outputs": [{"file": f} for f in rec.get("outputs") or []]}),
+              "source": "external", "progress": 1.0 if rec["status"] == "done" else None,
+              "created_at": created, "started_at": started, "finished_at": finished,
+              "updated_at": time.time()}
+    with _lock:
+        if old:
+            cols = ", ".join(f"{k}=?" for k in fields)
+            _db.execute(f"UPDATE jobs SET {cols} WHERE id=?", (*fields.values(), jid))
+        else:
+            fields["id"] = jid
+            fields["params_json"] = json.dumps(rec.get("params") or {})
+            q = ",".join("?" * len(fields))
+            _db.execute(f"INSERT INTO jobs ({','.join(fields)}) VALUES ({q})", tuple(fields.values()))
+        _db.commit()
+    return jid, not old
 
 
 def get_job(jid):

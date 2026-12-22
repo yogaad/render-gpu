@@ -12,6 +12,10 @@ services:
       RG_DATA_DIR: /app/data
       RG_RESULTS_DIR: /results
       RG_PATH_MAP: /opt/ytclip-v2/data=/ytclip-data
+      # Bukan rahasia; menimpa nilai lama di dispatcher.env versi pod.
+      RG_ENDPOINT_ID: o3qnd6c271n96f
+      RG_PUBLIC_BASE: https://rungpu.imeijistudio.org/f
+      RG_GPU_RATE_USD_HR: "1.34"
       APP_VERSION: ${APP_VERSION:-}
       APP_DEPLOYED_AT: ${APP_DEPLOYED_AT:-}
     ports:

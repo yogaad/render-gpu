@@ -125,6 +125,8 @@ def poll(job):
     exec_s = (st.get("executionTime") or 0) / 1000
     if isinstance(out, dict) and out.get("gpu"):
         fields["gpu"] = out["gpu"]
+    if isinstance(out, dict) and "nvenc" in out:
+        fields["nvenc"] = int(bool(out["nvenc"]))
     gpu = fields.get("gpu") or job["gpu"]
     fields.update(exec_s=round(exec_s, 1), cost_usd=cost_of(exec_s, gpu) if exec_s else 0)
     if s == "COMPLETED" and isinstance(out, dict) and not out.get("error"):
