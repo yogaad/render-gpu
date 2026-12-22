@@ -1,6 +1,7 @@
 # Image worker RunPod Serverless render-gpu: satu image umum untuk semua project.
 # Isi: Python 3.12 + SDK runpod + Pillow/numpy, Node 22, Chromium headless (Remotion/HyperFrames),
-# ffmpeg Debian (punya h264_nvenc; driver NVENC datang dari host saat runtime).
+# ffmpeg 7.1 statis BtbN (nvenc dengan header NVENC terbaru; ffmpeg 5.1 Debian ditolak driver
+# RunPod 595: "OpenEncodeSessionEx failed: unsupported device"). Driver NVENC datang dari host.
 # Whisper opsional: docker build --build-arg WITH_WHISPER=1 (image +±3 GB).
 FROM node:22-bookworm-slim AS node
 
@@ -13,9 +14,16 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PUPPETEER_SKIP_DOWNLOAD=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ffmpeg chromium fonts-dejavu-core fonts-noto-color-emoji ca-certificates \
+      chromium fonts-dejavu-core fonts-noto-color-emoji ca-certificates \
       git curl xz-utils \
     && rm -rf /var/lib/apt/lists/*
+
+ARG FFMPEG_URL=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-linux64-gpl-7.1.tar.xz
+RUN curl -fsSL "$FFMPEG_URL" -o /tmp/ffmpeg.tar.xz \
+    && tar -xJf /tmp/ffmpeg.tar.xz -C /tmp \
+    && cp /tmp/ffmpeg-*/bin/ffmpeg /tmp/ffmpeg-*/bin/ffprobe /usr/local/bin/ \
+    && rm -rf /tmp/ffmpeg* \
+    && ffmpeg -hide_banner -encoders | grep -q h264_nvenc
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules

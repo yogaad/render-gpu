@@ -108,7 +108,7 @@ docker build --build-arg WITH_WHISPER=1 -t render-gpu-serverless worker/
 ```
 
 Isi image: Python 3.12 + SDK `runpod` + Pillow + numpy, Node 22 + npm, Chromium (`/usr/bin/chromium`,
-juga di env `CHROME_PATH` dan `PUPPETEER_EXECUTABLE_PATH`), ffmpeg Debian dengan
+juga di env `CHROME_PATH` dan `PUPPETEER_EXECUTABLE_PATH`), ffmpeg 7.1 statis (BtbN) dengan
 `h264_nvenc`, font DejaVu dan Noto Color Emoji.
 
 ## 3. Buat endpoint RunPod Serverless
