@@ -35,6 +35,13 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 # pillow + numpy: project yang merender frame dengan Python (mis. story-ai-editor)
 RUN pip install --no-cache-dir "runpod>=1.7,<3" "pillow==11.3.0" "numpy==2.2.6" "opencv-python-headless==4.12.0.88"
 
+# Bake dependensi project: hyperframes (mystery 0.10.41, affiliate 0.10.8 + gsap)
+# supaya job cloud tidak npm install dari nol tiap pod.
+RUN mkdir -p /opt/rg-deps/mystery /opt/rg-deps/affiliate \
+    && cd /opt/rg-deps/mystery && npm install --no-save --no-audit --no-fund --loglevel=error hyperframes@0.10.41 \
+    && cd /opt/rg-deps/affiliate && npm install --no-save --no-audit --no-fund --loglevel=error hyperframes@0.10.8 gsap@3.15.0 \
+    && npm cache clean --force
+
 ARG WITH_WHISPER=0
 # av dipin 13.1.0: faster-whisper 1.x memakai API PyAV yang hilang di av>=14.
 RUN if [ "$WITH_WHISPER" = "1" ]; then \
