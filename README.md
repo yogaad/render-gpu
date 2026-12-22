@@ -452,6 +452,14 @@ Tanpa `APP_VERSION`, `/health` menulis `"version": null`. Itu cuma label, server
   `~/.config/render-gpu/dispatcher.env`. Isi, lalu `sudo docker compose up -d --force-recreate render-gpu`.
   `docker compose restart` tidak membaca ulang env file.
 - `endpoint_set: false`: `RG_ENDPOINT_ID` kosong (bawaan compose: `o3qnd6c271n96f`).
+- Dashboard menulis "RunPod tidak bisa dibaca: ... 403" (atau 401): `RUNPOD_API_KEY` tidak punya izin
+  ke endpoint. render-gpu memanggil `api.runpod.ai/v2/<endpoint>/run` (POST), `/status/<id>`,
+  `/cancel/<id>` (POST) dan `/health`, plus GraphQL `myself.clientBalance` untuk saldo. Buat kunci
+  di RunPod → Settings → API Keys dengan izin **All**, atau **Restricted** dengan endpoint
+  `render-gpu` diberi **Read/Write**. Kunci **Read Only** tidak bisa mengirim atau membatalkan job.
+  Kunci harus dari akun (atau tim) yang punya endpoint itu. Ganti di `dispatcher.env`, lalu
+  `sudo docker compose up -d --force-recreate render-gpu`. Dengan kunci Restricted, saldo bisa tampil
+  kosong (izin GraphQL-nya tidak dijelaskan RunPod), render tetap jalan.
 - Job antre lama, RunPod bilang "100% max workers busy" tapi 0 worker jalan: worker release lama
   memegang slot. Di console endpoint, ubah max workers ke 0, simpan, lalu kembalikan ke 1.
 

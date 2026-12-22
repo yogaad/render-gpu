@@ -32,6 +32,9 @@ class RestRunPod:
                               headers={"Authorization": f"Bearer {self._key}"}, **kw)
         except httpx.HTTPError as e:
             raise RunPodError(f"RunPod {path} tidak terjangkau: {type(e).__name__}")
+        if r.status_code in (401, 403):
+            raise RunPodError(f"RunPod {method} {path} -> {r.status_code}: RUNPOD_API_KEY tidak punya izin "
+                              f"ke endpoint ini (butuh All, atau Restricted dengan endpoint ini Read/Write)")
         if r.status_code >= 400:
             raise RunPodError(f"RunPod {method} {path} -> {r.status_code}: {r.text[:200]}")
         return r.json() if r.content else {}
