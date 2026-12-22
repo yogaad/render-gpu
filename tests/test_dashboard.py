@@ -27,7 +27,7 @@ def test_fallback_gpu_terlihat_di_dashboard(http):
 
 def test_halaman_dashboard(http):
     r = http.get("/")
-    assert r.status_code == 200 and "Antrian dan riwayat hari ini" in r.text
+    assert r.status_code == 200 and "Ringkasan harian" in r.text and "Buka pengaturan" in r.text
     assert http.get("/health").json()["ok"] is True
 
 

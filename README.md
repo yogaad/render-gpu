@@ -351,17 +351,18 @@ terkunci (abu-abu). Tombol **Buka pengaturan** di kanan atas membuka jendela pas
 - lewat `127.0.0.1`/tunnel tidak perlu password.
 - API project lain tetap pakai `RG_API_KEY`, tidak berubah.
 
-Isi halaman:
+Isi halaman, urut dari atas (sama dengan mockup opsi A):
 
-- ringkasan hari ini: jalan/nunggu, selesai/gagal, biaya, waktu GPU, rata-rata waktu
-  kirim ke RunPod, pemakaian batas harian, saldo RunPod
-- antrean + riwayat: status, GPU (label **fallback** kalau bukan GPU pertama), waktu
-  nunggu worker / kirim, estimasi vs waktu nyata, biaya, tombol Batalkan / Ulangi / Unduh
-- biaya per project hari ini, biaya 7 hari, pemakaian GPU dan fallback
+- 4 kartu: biaya hari ini (dengan batas harian), job hari ini (gagal / jalan / antre),
+  rata-rata tunggu dan eksekusi, waktu down hari ini dengan jamnya
+- antrian: project, status, GPU (kuning = di luar daftar GPU murah), tunggu, eksekusi,
+  aksi (Batalkan / Ulangi / Unduh, terkunci tanpa login)
 - ringkasan harian 7 hari: job, gagal, biaya, rata-rata tunggu dan eksekusi, job libx264,
-  dan periode down (jam mulai sampai selesai), plus total 7 hari
-- tabel project: saklar render cloud (Cloud/Lokal), render hari ini, 7 hari, biaya 7 hari,
-  rata-rata durasi, render terakhir
+  periode down (jam mulai sampai selesai), plus total 7 hari
+- project: saklar render cloud, biaya 7 hari, job terakhir
+
+Data yang tidak lagi tampil di halaman (biaya per project hari ini, pemakaian GPU,
+saldo RunPod, estimasi vs waktu nyata) tetap ada di `/api/dashboard`.
 
 `/api/dashboard` juga memuat ringkasan 7 hari (`days[]`): jumlah job, gagal, biaya,
 rata-rata waktu tunggu dan waktu kerja, job yang jatuh ke libx264, dan periode **down**
