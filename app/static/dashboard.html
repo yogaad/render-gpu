@@ -187,7 +187,7 @@ function jobRow(j, now){
   return `<tr class="${cls}"><th scope="row">${name(j)}</th><td data-k="Status" class="st-${j.status === "fallback" ? "failed" : j.status}">${st}</td><td data-k="GPU">${gpu}</td><td data-k="Nunggu / kirim" class="num">${wait}</td><td data-k="Estimasi vs nyata" class="bar-cell">${bar(j)}</td><td data-k="Biaya" class="num">${cost}</td><td data-k="Keterangan" class="muted">${ket.join(" · ")}</td></tr>`;
 }
 
-let RATE = 0.58;
+let RATE = 0.75;
 function render(d){
   RATE = d.setup.rate_usd_hr;
   const t = d.totals, L = d.limits;
@@ -226,7 +226,7 @@ function render(d){
   d.gpus.filter(g => !prio.some(p => short(g.gpu).includes(p) || p.includes(short(g.gpu)))).forEach(g => lines.push(`<li>${short(g.gpu)} · ${g.jobs} job (di luar daftar)</li>`));
   $("gpus").innerHTML = lines.join("");
   const w = ep.workers ? ` · worker jalan ${ep.workers.running ?? 0}, idle ${ep.workers.idle ?? 0}` : "";
-  $("setup").innerHTML = `Tarif ${usd(RATE)}/jam · idle ${d.setup.idle_s} dtk${w}<br>Batas biaya ${usd(L.job_usd)} per job · ${usd(L.day_usd)} per hari`;
+  $("setup").innerHTML = `Tarif maks ${usd(RATE)}/jam · idle ${d.setup.idle_s} dtk${w}<br>Batas biaya ${usd(L.job_usd)} per job · ${usd(L.day_usd)} per hari`;
 
   $("projects").innerHTML = d.projects.length ? d.projects.map(p => {
     const last = p.last ? `${clock(p.last.at)}${p.last.label ? " · " + esc(p.last.label) : ""}` : "—";

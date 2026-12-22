@@ -39,6 +39,31 @@ async def lifespan(_app):
 
 app = FastAPI(title="render-gpu", lifespan=lifespan)
 
+# Akses lewat domain publik (nginx menambah header X-RG-Public: 1, lihat deploy/nginx-rungpu.conf):
+# - /f/ (tautan worker) tetap terbuka, sudah dijaga token sekali pakai
+# - dashboard dan saklar dashboard tidak tersedia
+# - semua API lain wajib kunci RG_API_KEY
+PUBLIC_HIDDEN = re.compile(r"^/(|api/dashboard|docs|redoc|openapi\.json)$")
+
+
+@app.middleware("http")
+async def public_guard(request: Request, call_next):
+    if request.headers.get("x-rg-public") != "1":
+        return await call_next(request)
+    path = request.url.path
+    if path.startswith("/f/"):
+        return await call_next(request)
+    if PUBLIC_HIDDEN.match(path) or (request.method == "POST" and path.startswith("/projects/")):
+        return JSONResponse(status_code=404, content={"detail": "tidak tersedia lewat domain publik"})
+    if not config.API_KEY:
+        return JSONResponse(status_code=503,
+                            content={"detail": "RG_API_KEY belum diisi, API publik ditutup"})
+    try:
+        _check_key(request)
+    except HTTPException as e:
+        return JSONResponse(status_code=e.status_code, content={"detail": e.detail})
+    return await call_next(request)
+
 
 def _check_key(request):
     if not config.API_KEY:

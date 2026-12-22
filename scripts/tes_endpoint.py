@@ -22,7 +22,7 @@ import urllib.request
 from pathlib import Path
 
 API = "https://api.runpod.ai/v2"
-RATE = float(os.environ.get("RG_GPU_RATE_USD_HR", "0.58"))
+RATE = float(os.environ.get("RG_GPU_RATE_USD_HR", "0.75"))   # tarif tertinggi; GPU 16 GB lebih murah
 
 
 def call(method, url, key, body=None):

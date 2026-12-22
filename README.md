@@ -28,6 +28,7 @@ render, dan worker mati sendiri setelah 5 detik menganggur (tidak ditagih saat d
 | `scripts/tes_endpoint.py` | tes endpoint RunPod langsung tanpa server (bundel kecil, hasil di respons) |
 | `tests/` | tes end-to-end lokal dengan RunPod tiruan (tanpa biaya) |
 | `docker-compose.yml`, `Dockerfile` | menjalankan server di imeijistudio |
+| `deploy/nginx-rungpu.conf` | nginx untuk domain publik `rungpu.imeijistudio.org` |
 | `.github/workflows/` | `deploy.yml` (deploy server saat push `master`), `build-worker-image.yml` (build image worker, manual) |
 
 ## 1. Siapkan server
@@ -42,22 +43,36 @@ render, dan worker mati sendiri setelah 5 detik menganggur (tidak ditagih saat d
 
    Variabel lama versi pod (RG_EXECUTOR, RG_POD_IMAGE, dll.) boleh dibiarkan, tidak dibaca lagi.
 
-2. Buka jalur `/f/` ke internet supaya worker RunPod bisa menarik bahan dan mengunggah
-   hasil. Hanya `/f/` yang dibuka. Dashboard dan API tetap di `127.0.0.1`. Contoh nginx:
+2. Buka domain publik `rungpu.imeijistudio.org` (A record ke 103.210.69.40, **DNS only**,
+   bukan awan oranye Cloudflare, karena proxy Cloudflare menolak unggahan di atas 100 MB).
+   Worker RunPod menarik bahan dan mengunggah hasil lewat `/f/{token}`, dan project lain
+   mengirim job lewat API dengan `RG_API_KEY`. Dashboard tidak dibuka ke publik.
 
-   ```nginx
-   location /render-jobs/ {
-       proxy_pass http://127.0.0.1:47210/f/;
-       client_max_body_size 4g;
-       proxy_request_buffering off;
-       proxy_buffering off;
-       proxy_read_timeout 900s;
-   }
+   ```bash
+   sudo cp deploy/nginx-rungpu.conf /etc/nginx/sites-available/rungpu
+   sudo ln -s /etc/nginx/sites-available/rungpu /etc/nginx/sites-enabled/
+   sudo nginx -t && sudo systemctl reload nginx
+   sudo certbot --nginx -d rungpu.imeijistudio.org     # TLS + redirect ke https
    ```
 
-   Lalu `RG_PUBLIC_BASE=https://imeijistudio.org/render-jobs`. Kalau domain lewat proxy
-   Cloudflare (awan oranye), unggahan di atas 100 MB per file ditolak Cloudflare. Pakai
-   subdomain tanpa proxy untuk jalur ini kalau hasil render atau bundel lebih besar.
+   Lalu di env: `RG_PUBLIC_BASE=https://rungpu.imeijistudio.org/f` dan isi `RG_API_KEY`
+   (acak panjang, mis. `openssl rand -hex 32`). Tanpa `RG_API_KEY`, API di domain publik
+   ditutup (503) dan hanya `/f/` yang jalan.
+
+   Yang terjadi di domain publik (nginx mengirim header `X-RG-Public: 1`):
+
+   | Path | Lewat rungpu |
+   |---|---|
+   | `/f/{token}` | terbuka, token sekali pakai per job |
+   | `/jobs...`, `GET /projects/{app}/cloud`, `/health` | wajib `Authorization: Bearer <RG_API_KEY>` |
+   | `/`, `/api/dashboard`, `/docs`, `POST /projects/{app}/cloud` | ditolak (404), hanya lewat tunnel |
+
+   Cek dari laptop setelah dipasang:
+
+   ```bash
+   curl -s https://rungpu.imeijistudio.org/health -H "Authorization: Bearer $RG_API_KEY"
+   curl -s -o /dev/null -w "%{http_code}\n" https://rungpu.imeijistudio.org/   # harus 404
+   ```
 
 3. Jalankan:
 
@@ -103,11 +118,12 @@ RunPod → Serverless → **New Endpoint** → Custom → Docker image:
 | Setting | Nilai |
 |---|---|
 | Container image | `ghcr.io/yogaad/render-gpu-serverless:<sha>` (pakai tag sha, bukan `latest`) |
-| GPU | tier 16 GB, centang RTX 4000 Ada, A4500, A4000 (urutan prioritas itu) |
+| GPU | tier 24 GB ($0,75/jam: RTX 3090, L4, A5000) + tier 16 GB ($0,58/jam: RTX 4000 Ada, A4500, A4000) sebagai cadangan |
+| Worker priority | Most VRAM (24 GB dicoba dulu, 16 GB kalau 24 GB penuh) |
 | Active (min) workers | 0 |
 | Max workers | 1 |
 | Idle timeout | 5 detik |
-| Execution timeout | 3100 detik (setara batas $0,50 per job di $0,58/jam) |
+| Execution timeout | 3100 detik (batas atas; server mengirim batas per job ±2395 detik = $0,50 di $0,75/jam) |
 | FlashBoot | aktif |
 | Container disk | 20 GB |
 
@@ -122,7 +138,12 @@ RUNPOD_API_KEY=... python3 scripts/tes_endpoint.py --endpoint <id> --dir ~/story
   --command '[ -f fonts/NotoColorEmoji.ttf ] || ln -s /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf fonts/NotoColorEmoji.ttf; JOBS=$(nproc) ./render.sh --tanpa-preview 2' \
   --outputs "output/part2_R2_v2.mp4,output/part2_sheet.png" --out ./hasil-tes
 ```
-Kalau urutan GPU diubah, samakan `RG_GPU_PRIORITY` supaya label fallback di dashboard benar.
+Endpoint yang dipakai sekarang: `render-gpu`, ID `o3qnd6c271n96f`.
+
+Biaya per job dihitung dengan tarif GPU yang benar-benar dipakai (`RG_GPU_RATES`). GPU
+yang belum diketahui, job antre, dan batas $0,50 per job pakai tarif tertinggi
+(`RG_GPU_RATE_USD_HR`, $0,75). Dashboard menandai job sebagai *fallback* kalau GPU-nya di
+luar `RG_GPU_PRIORITY` (tier 24 GB). Kalau GPU di endpoint diubah, samakan kedua variabel itu.
 
 ## 4. Kirim job dari project lain
 
@@ -152,22 +173,31 @@ python3 scripts/kirim_job.py --app story-ai --label naskah2 --dir ./naskah2 \
 ```
 
 `.git` dan `node_modules` tidak ikut dikirim (`--exclude` untuk mengubah), jadi
-perintah biasanya diawali `npm ci`. Pakai `--server http://127.0.0.1:47210` di server
-atau lewat tunnel, dan `--key` kalau `RG_API_KEY` diisi.
+perintah biasanya diawali `npm ci`. Alamat server bawaan `https://rungpu.imeijistudio.org`
+(ubah dengan `RENDER_GPU_URL` atau `--server`, mis. `--server http://127.0.0.1:47210` di
+server sendiri). Kunci dari `RG_API_KEY` atau `--key`, wajib lewat domain publik.
+
+Contoh env di project lain (`.env`, jangan di-commit):
+
+```bash
+RENDER_GPU_URL=https://rungpu.imeijistudio.org
+RG_API_KEY=<kunci dari dispatcher.env server>
+```
 
 ### Lewat HTTP langsung
 
 ```bash
-curl -X POST http://127.0.0.1:47210/jobs/bundle \
-  -H "x-app: orbquoted" \
+curl -X POST https://rungpu.imeijistudio.org/jobs/bundle \
+  -H "Authorization: Bearer $RG_API_KEY" -H "x-app: orbquoted" \
   -F "file=@project.tar.gz" \
   --form-string "command=npm ci && npm run render" \
   --form-string "outputs=out/*.mp4" \
   --form-string "label=quote-0142"
 # -> {"id": "...", "status": "queued"}
 
-curl http://127.0.0.1:47210/jobs/<id>                       # status, progress, biaya, hasil
-curl -O http://127.0.0.1:47210/jobs/<id>/files/out__quote.mp4
+RG=https://rungpu.imeijistudio.org; AUTH="Authorization: Bearer $RG_API_KEY"
+curl -H "$AUTH" $RG/jobs/<id>                                # status, progress, biaya, hasil
+curl -H "$AUTH" -O $RG/jobs/<id>/files/out__quote.mp4
 ```
 
 Field opsional: `workdir` (subfolder tempat perintah jalan), `timeout_s`, `env` (JSON).
@@ -195,18 +225,21 @@ project tanya statusnya, lalu pilih jalur:
 
 Project yang belum pernah tanya otomatis terdaftar dengan saklar **mati** dan langsung
 muncul di dashboard, jadi saklarnya bisa dinyalakan dari sana. Saklar hanya bisa diubah
-dari dashboard (`POST`, ikut terbuka hanya di `127.0.0.1`/tunnel seperti tombol lain).
+dari dashboard (`POST`, hanya lewat `127.0.0.1`/tunnel; ditolak di domain publik).
+
+`GET /projects/{app}/cloud`, header `Authorization: Bearer <RG_API_KEY>` (atau
+`x-api-key: <RG_API_KEY>`):
 
 ```bash
-curl -s -H "x-api-key: $RG_API_KEY" http://127.0.0.1:47210/projects/story-ai/cloud
+curl -s -H "Authorization: Bearer $RG_API_KEY" https://rungpu.imeijistudio.org/projects/story-ai/cloud
 # -> {"app": "story-ai", "cloud": false, "updated_at": 1766416000.0, "registered_now": false}
 ```
 
 Contoh di skrip render project (bash), dengan fallback ke lokal:
 
 ```bash
-RG=${RG_SERVER:-http://127.0.0.1:47210}
-mode=$(curl -fsS --max-time 5 -H "x-api-key: ${RG_API_KEY:-}" "$RG/projects/story-ai/cloud" \
+RG=${RENDER_GPU_URL:-https://rungpu.imeijistudio.org}
+mode=$(curl -fsS --max-time 5 -H "Authorization: Bearer ${RG_API_KEY:-}" "$RG/projects/story-ai/cloud" \
        | python3 -c 'import sys,json; print("cloud" if json.load(sys.stdin)["cloud"] else "lokal")' \
        2>/dev/null) || { echo "PERINGATAN: render-gpu tidak bisa dihubungi, render lokal" >&2; mode=lokal; }
 if [ "$mode" = cloud ]; then

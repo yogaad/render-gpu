@@ -15,9 +15,20 @@ _first_progress = {}        # job id -> waktu pertama terlihat IN_PROGRESS
 _last_cleanup = 0.0
 
 
-def cost_of(exec_s):
-    """Estimasi biaya: waktu kerja + idle timeout worker, tarif tier GPU."""
-    return round((exec_s + config.IDLE_TIMEOUT_S) * config.GPU_RATE_USD_HR / 3600, 4)
+def rate_for(gpu):
+    """Tarif $/jam GPU ini. GPU tak dikenal atau belum diketahui pakai tarif tertinggi."""
+    if gpu:
+        g = gpu.lower()
+        # nama terpanjang dulu supaya "RTX A4000" tidak ketukar dengan "RTX 4000 Ada"
+        for name in sorted(config.GPU_RATES, key=len, reverse=True):
+            if name.lower() in g:
+                return config.GPU_RATES[name]
+    return config.GPU_RATE_USD_HR
+
+
+def cost_of(exec_s, gpu=None):
+    """Estimasi biaya: waktu kerja + idle timeout worker, tarif GPU yang dipakai."""
+    return round((exec_s + config.IDLE_TIMEOUT_S) * rate_for(gpu) / 3600, 4)
 
 
 def max_exec_s():
@@ -25,10 +36,11 @@ def max_exec_s():
 
 
 def is_fallback(gpu):
-    """True bila job jalan di GPU selain pilihan pertama."""
+    """True bila job jalan di GPU di luar tier pertama (RG_GPU_PRIORITY)."""
     if not gpu or not config.GPU_PRIORITY:
         return False
-    return config.GPU_PRIORITY[0].lower() not in gpu.lower()
+    g = gpu.lower()
+    return not any(p.lower() in g for p in config.GPU_PRIORITY)
 
 
 def _finish(job, status, **fields):
@@ -71,7 +83,7 @@ def poll(job):
             log.warning("batal job %s di RunPod gagal: %s", jid, e)
         exec_s = time.time() - _first_progress[jid] if jid in _first_progress else 0
         _finish(job, "cancelled", error="dibatalkan", exec_s=round(exec_s, 1),
-                cost_usd=cost_of(exec_s) if exec_s else 0)
+                cost_usd=cost_of(exec_s, job["gpu"]) if exec_s else 0)
         return
     try:
         st = client().status(rid)
@@ -90,7 +102,9 @@ def poll(job):
         first = _first_progress.setdefault(jid, time.time())
         exec_s = time.time() - first
         fields["exec_s"] = round(exec_s, 1)
-        fields["cost_usd"] = cost_of(exec_s)
+        if isinstance(out, dict) and out.get("gpu"):
+            fields["gpu"] = out["gpu"]
+        fields["cost_usd"] = cost_of(exec_s, fields.get("gpu") or job["gpu"])
         if isinstance(out, dict) and "progress" in out:
             fields["progress"] = out["progress"]
             fields["progress_note"] = out.get("note")
@@ -109,9 +123,10 @@ def poll(job):
             db.update_job(jid, **fields)
         return
     exec_s = (st.get("executionTime") or 0) / 1000
-    fields.update(exec_s=round(exec_s, 1), cost_usd=cost_of(exec_s) if exec_s else 0)
     if isinstance(out, dict) and out.get("gpu"):
         fields["gpu"] = out["gpu"]
+    gpu = fields.get("gpu") or job["gpu"]
+    fields.update(exec_s=round(exec_s, 1), cost_usd=cost_of(exec_s, gpu) if exec_s else 0)
     if s == "COMPLETED" and isinstance(out, dict) and not out.get("error"):
         missing = [o["file"] for o in out.get("outputs") or []
                    if not (config.RESULTS_DIR / jid / o["file"]).is_file()]

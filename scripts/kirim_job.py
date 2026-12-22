@@ -12,6 +12,7 @@ Folder .git dan node_modules tidak ikut dikirim (ubah dengan --exclude).
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -32,8 +33,11 @@ def api(server, path, key=None, method="GET"):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--server", default=os.environ.get("RENDER_GPU_URL", "http://127.0.0.1:47210"))
-    ap.add_argument("--key", default=os.environ.get("RENDER_GPU_KEY"))
+    ap.add_argument("--server", default=os.environ.get("RENDER_GPU_URL", "https://rungpu.imeijistudio.org"),
+                    help="alamat render-gpu (bawaan https://rungpu.imeijistudio.org, atau "
+                         "http://127.0.0.1:47210 di server/tunnel)")
+    ap.add_argument("--key", default=os.environ.get("RG_API_KEY") or os.environ.get("RENDER_GPU_KEY"),
+                    help="kunci RG_API_KEY server (env RG_API_KEY)")
     ap.add_argument("--app", required=True, help="nama project (muncul di dashboard)")
     ap.add_argument("--label", help="nama job, mis. ep02")
     ap.add_argument("--dir", required=True, help="folder project yang dikirim")
@@ -89,8 +93,11 @@ def main():
         dest = Path(a.download)
         dest.mkdir(parents=True, exist_ok=True)
         for o in job["result"]["outputs"]:
-            url = f"{a.server}/jobs/{jid}/files/{urllib.parse.quote(o['file'])}"
-            urllib.request.urlretrieve(url, dest / o["file"])
+            req = urllib.request.Request(f"{a.server}/jobs/{jid}/files/{urllib.parse.quote(o['file'])}")
+            if a.key:
+                req.add_header("Authorization", f"Bearer {a.key}")
+            with urllib.request.urlopen(req, timeout=600) as r, open(dest / o["file"], "wb") as f:
+                shutil.copyfileobj(r, f, 1 << 20)
             print(dest / o["file"])
 
 

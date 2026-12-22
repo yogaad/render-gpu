@@ -42,9 +42,23 @@ def test_estimasi_dari_rata_rata_job_sebelumnya(http):
 
 
 def test_fallback_flag():
-    assert service.is_fallback("NVIDIA RTX 4000 Ada Generation") is False
+    # tier 24 GB = pilihan pertama; tier 16 GB = cadangan
+    assert service.is_fallback("NVIDIA GeForce RTX 3090") is False
+    assert service.is_fallback("NVIDIA L4") is False
+    assert service.is_fallback("NVIDIA RTX A5000") is False
+    assert service.is_fallback("NVIDIA RTX 4000 Ada Generation") is True
     assert service.is_fallback("NVIDIA RTX A4000") is True
     assert service.is_fallback(None) is False
+
+
+def test_tarif_per_gpu():
+    assert service.rate_for("NVIDIA GeForce RTX 3090") == 0.75
+    assert service.rate_for("NVIDIA RTX 4000 Ada Generation") == 0.58
+    assert service.rate_for("NVIDIA RTX A4000") == 0.58     # bukan ketukar dengan "RTX 4000 Ada"
+    assert service.rate_for("NVIDIA RTX A4500") == 0.58
+    assert service.rate_for("GPU aneh") == config.GPU_RATE_USD_HR
+    assert service.rate_for(None) == config.GPU_RATE_USD_HR
+    assert service.cost_of(3600 - config.IDLE_TIMEOUT_S, "NVIDIA RTX A4000") == 0.58
 
 
 def test_biaya_dan_batas_waktu():

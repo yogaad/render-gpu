@@ -92,7 +92,8 @@ _senders = {}
 
 
 def report(job, frac, note=""):
-    payload = {"progress": round(max(0.0, min(1.0, frac)), 3), "note": note[:200]}
+    payload = {"progress": round(max(0.0, min(1.0, frac)), 3), "note": note[:200],
+               "gpu": gpu_name()}
     if on_progress:
         on_progress(payload)
         return
