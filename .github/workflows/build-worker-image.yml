@@ -1,0 +1,57 @@
+name: build-worker-image
+
+# Image worker RunPod Serverless dibangun di runner GitHub (disk server sempit),
+# lalu di-push ke GHCR. Jalankan manual dari tab Actions.
+on:
+  workflow_dispatch:
+    inputs:
+      with_whisper:
+        description: "Sertakan Whisper untuk job asr (image +±3 GB)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-worker-image
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bebaskan ruang disk runner
+        uses: jlumbroso/free-disk-space@main
+        with:
+          large-packages: true
+          docker-images: true
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: worker
+          push: true
+          build-args: WITH_WHISPER=${{ inputs.with_whisper && '1' || '0' }}
+          tags: |
+            ghcr.io/yogaad/render-gpu-serverless:latest
+            ghcr.io/yogaad/render-gpu-serverless:${{ github.sha }}
+
+      - name: Catatan
+        run: |
+          {
+            echo "Image: \`ghcr.io/yogaad/render-gpu-serverless:${GITHUB_SHA}\`"
+            echo ""
+            echo "Pakai tag sha di endpoint RunPod supaya worker tidak memakai image lama dari cache."
+            echo "Package harus PUBLIC (sekali saja) atau RunPod diberi kredensial GHCR:"
+            echo "https://github.com/users/yogaad/packages/container/render-gpu-serverless/settings"
+          } >> "$GITHUB_STEP_SUMMARY"

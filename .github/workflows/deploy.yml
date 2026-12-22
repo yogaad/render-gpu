@@ -1,10 +1,10 @@
 name: deploy
 
-# Deploy dispatcher render-gpu di server imeijistudio.
+# Deploy server render-gpu (dashboard + antrean) di server imeijistudio.
 # Pola sama seperti ytclip-v2: runner self-hosted KHUSUS repo ini
 # (label: render-gpu), bekerja di checkout kanonis ~/render-gpu,
-# build image dispatcher (kecil, ±300 MB) + restart container.
-# Cara mendaftarkan runner: docs/runner-setup.md.
+# build image server (kecil) + restart container.
+# Cara mendaftarkan runner: README bagian "Deploy otomatis".
 on:
   push:
     branches: [master]
@@ -89,7 +89,7 @@ jobs:
           sudo --preserve-env=APP_VERSION,APP_COMMIT_URL,APP_COMMIT_MESSAGE,APP_DEPLOYED_AT docker compose up -d
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:47210/health >/dev/null; then
-              echo "dispatcher sehat di 127.0.0.1:47210"
+              echo "render-gpu sehat di 127.0.0.1:47210"
               date +%s > /home/imeijistudio/exort/deploy-stamp/render-gpu.tmp && mv /home/imeijistudio/exort/deploy-stamp/render-gpu.tmp /home/imeijistudio/exort/deploy-stamp/render-gpu
               echo "[gerbang-slot] $(date '+%F %T %Z') render-gpu stempel deploy sukses ditulis" >> /home/imeijistudio/exort/deploy-queue.log 2>/dev/null || true
               exit 0

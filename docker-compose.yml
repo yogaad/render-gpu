@@ -1,40 +1,25 @@
-# render-gpu dispatcher — service Docker SATU NETWORK dengan worker ytclip
-# (koreksi arsitektur mas 2026-12-06, menggantikan rancangan systemd user service).
-#
-# - Worker ytclip memanggil:  http://render-gpu:47210/v1/audio/transcriptions
-#   (diisi ke GPU_ASR_URL saat aktivasi Tahap 1 — perlu izin mas, belum aktif)
-# - Port di-publish HANYA ke 127.0.0.1 host: untuk nginx /render-jobs/ (proxy_pass)
-#   dan kelak aplikasi non-Docker (orbquoted/stickclip).
-# - Kunci RunPod masuk lewat env_file DI LUAR repo (~/.config/render-gpu/
-#   dispatcher.env, chmod 600) — tidak tertulis di file ini, tidak di image.
+# Server render-gpu di imeijistudio, satu network dengan ytclip.
+# Kunci RunPod & setting ada di env file DI LUAR repo (chmod 600).
 services:
   render-gpu:
-    build:
-      context: .
-      dockerfile: Dockerfile.dispatcher
+    build: .
     image: render-gpu:local
     container_name: render-gpu
     restart: unless-stopped
     env_file:
       - /home/imeijistudio/.config/render-gpu/dispatcher.env
     environment:
-      RG_PORT: "47210"
       RG_DATA_DIR: /app/data
       RG_RESULTS_DIR: /results
-      RG_COST_LOG: /app/data/render-log.jsonl
-      RG_SSH_KEY: /run/secrets/runpod_ed25519
+      RG_PATH_MAP: /opt/ytclip-v2/data=/ytclip-data
       APP_VERSION: ${APP_VERSION:-}
-      APP_COMMIT_URL: ${APP_COMMIT_URL:-}
-      APP_COMMIT_MESSAGE: ${APP_COMMIT_MESSAGE:-}
       APP_DEPLOYED_AT: ${APP_DEPLOYED_AT:-}
     ports:
-      - "127.0.0.1:47210:47210"
+      - "127.0.0.1:47210:47210"        # dashboard + API, hanya dari server sendiri
     volumes:
-      - ./data:/app/data                    # antrean SQLite + bahan/hasil job dispatcher
-      - ./results:/results                  # folder hasil khusus (tulis)
-      - /opt/ytclip-v2/data:/ytclip-data:ro # source ytclip READ-ONLY — video TIDAK disalin
-      - /home/imeijistudio/.ssh/runpod_ed25519:/run/secrets/runpod_ed25519:ro
-      - /home/imeijistudio/.ssh/runpod_ed25519.pub:/run/secrets/runpod_ed25519.pub:ro
+      - ./data:/app/data                         # antrean SQLite + bundel masuk
+      - ./results:/results                       # hasil render (dibaca ytclip read-only)
+      - /opt/ytclip-v2/data:/ytclip-data:ro      # bahan ytclip, tidak pernah disalin
     networks:
       - ytclip
 

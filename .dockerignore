@@ -2,6 +2,8 @@
 .venv
 data
 results
+worker
+tests
+docs
 __pycache__
 *.pyc
-config.env

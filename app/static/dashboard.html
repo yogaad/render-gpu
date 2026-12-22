@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>imeiji render</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#22252B;--muted:#5B616B;--line:#D9DDE2;--line2:#ECEEF1;--bg2:#F6F7F8;--teal:#0B6B67;--teal-d:#064744;--teal-bg:#E8F4F3;--run-bg:#F2FAF9;--red:#B23A2A;--red-bg:#FCF1EF;--amber:#C77D00;--amber-ink:#6B4600;--amber-bg:#FFF4DA;--fb-bg:#FFF1D6;--fb-ink:#7A4D00}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--ink);font-family:'IBM Plex Sans',system-ui,sans-serif}
+a,.link{color:var(--teal)}a:hover,.link:hover{color:var(--teal-d)}
+.link{background:none;border:0;padding:0;font:inherit;cursor:pointer;text-decoration:underline}
+:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.num{font-variant-numeric:tabular-nums}
+.muted{color:var(--muted)}.red{color:var(--red)}
+header{border-bottom:1px solid var(--line)}
+.bar{max-width:1400px;margin:0 auto;padding:12px 28px;display:flex;flex-wrap:wrap;gap:20px;align-items:center}
+.brand{font-weight:700;font-size:17px}
+nav{display:flex;flex-wrap:wrap;gap:2px;font-size:15px}
+nav a{text-decoration:none;color:var(--ink);padding:12px 14px;border-bottom:3px solid transparent}
+nav a.on{color:var(--teal);font-weight:600;border-bottom-color:var(--teal)}
+.stamp{margin-left:auto;font-size:13px;color:var(--muted)}
+main{max-width:1400px;margin:0 auto;padding:22px 28px 40px;display:flex;flex-direction:column;gap:22px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.stat{padding:14px 18px;border-right:1px solid var(--line2);border-bottom:1px solid var(--line2)}
+.stat .k{font-size:12px;color:var(--muted)}.stat .v{font-size:26px;font-weight:600;margin-top:2px}
+.stat .v small{font-size:13px;font-weight:400}
+.stat.warn{background:var(--amber-bg)}.stat.warn .k,.stat.warn small{color:var(--amber-ink)}
+.stat.over{background:var(--red-bg)}.stat.over .k,.stat.over small{color:var(--red)}
+.stat.bal{background:var(--teal-bg)}.stat.bal .k{color:var(--teal)}
+.cols{display:flex;flex-wrap:wrap;gap:22px;align-items:flex-start}
+.queue{flex:999 1 620px;min-width:0}
+aside{flex:1 1 320px;min-width:0;display:flex;flex-direction:column;gap:22px}
+.head{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+h1{margin:0;font-size:22px;font-weight:600}h2{margin:0 0 12px;font-size:16px;font-weight:600}
+.box{border:1px solid var(--line);border-radius:10px}
+.pad{padding:16px 18px}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:separate;border-spacing:0;font-size:14px}
+thead th{font-weight:600;color:var(--muted);text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);background:var(--bg2)}
+td,tbody th{padding:10px;border-bottom:1px solid var(--line2);vertical-align:middle;text-align:left}
+tbody th{font-weight:600}
+tbody tr:last-child td,tbody tr:last-child th{border-bottom:0}
+tr.running{background:var(--run-bg)}tr.failed{background:var(--red-bg)}tr.dim th,tr.dim td{color:var(--muted)}
+.st-running{color:var(--teal);font-weight:600}.st-failed{color:var(--red);font-weight:600}
+.chip{background:var(--fb-bg);color:var(--fb-ink);padding:2px 7px;border-radius:4px;font-size:13px;font-weight:600;white-space:nowrap}
+.track{position:relative;height:12px;background:var(--line2);border-radius:3px}
+.fill{height:100%;background:var(--teal);border-radius:3px}.fill.late{background:var(--amber)}
+.tick{position:absolute;top:-3px;width:2px;height:18px;background:var(--muted)}
+.sub{font-size:12px;color:var(--muted);margin-top:3px}
+.mini{height:6px;background:var(--line2);border-radius:3px;margin-top:4px}.mini div{height:100%;background:var(--teal);border-radius:3px}
+.list{display:flex;flex-direction:column;gap:10px;font-size:14px}
+.row{display:flex;justify-content:space-between;gap:8px}
+ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;font-size:14px}
+.note{margin:12px 0 0;font-size:12px;color:var(--muted)}
+.empty{padding:22px;color:var(--muted)}
+.days{display:flex;align-items:flex-end;gap:6px;height:70px;margin-top:4px}
+.days div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;height:100%;font-size:11px;color:var(--muted)}
+.days span{width:100%;background:var(--teal);border-radius:3px 3px 0 0;min-height:2px}
+.alert{border:1px solid var(--red);background:var(--red-bg);color:var(--red);border-radius:10px;padding:10px 14px;font-size:14px}
+@media (max-width:700px){
+  .bar,main{padding-left:16px;padding-right:16px}
+  .stamp{margin-left:0;width:100%}
+  .stat .v{font-size:22px}
+  table.cards thead{display:none}
+  table.cards,table.cards tbody,table.cards tr,table.cards td,table.cards th{display:block;width:100%}
+  table.cards tr{border-bottom:1px solid var(--line);padding:10px 12px}
+  table.cards tbody tr:last-child{border-bottom:0}
+  table.cards td,table.cards th{border:0;padding:3px 0}
+  table.cards td[data-k]::before{content:attr(data-k) " ";color:var(--muted);font-size:12px;display:block}
+  table.cards td.bar-cell{max-width:100%}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="brand">imeiji render</div>
+    <nav aria-label="Menu utama">
+      <a href="#antrian" class="on">Antrian</a>
+      <a href="#analitik">Analitik</a>
+      <a href="#project">Project</a>
+    </nav>
+    <span class="stamp" id="stamp">Memuat…</span>
+  </div>
+</header>
+<main>
+  <div id="alert" class="alert" hidden></div>
+  <section id="analitik" aria-label="Ringkasan hari ini" class="stats num"></section>
+  <div class="cols">
+    <section id="antrian" class="queue" aria-label="Antrian">
+      <div class="head">
+        <h1>Antrian dan riwayat hari ini</h1>
+        <span class="muted" style="font-size:13px">Garis abu = estimasi, batang = waktu nyata</span>
+      </div>
+      <div class="box scroll">
+        <table class="cards" style="min-width:0">
+          <thead><tr><th scope="col" style="width:21%">Job</th><th scope="col" style="width:11%">Status</th><th scope="col" style="width:14%">GPU</th><th scope="col" style="width:11%">Nunggu / kirim</th><th scope="col" style="width:21%">Estimasi vs nyata</th><th scope="col" style="width:8%">Biaya</th><th scope="col" style="width:14%">Keterangan</th></tr></thead>
+          <tbody id="jobs"></tbody>
+        </table>
+      </div>
+    </section>
+    <aside>
+      <section class="box pad" aria-label="Biaya per project">
+        <h2>Biaya per project, hari ini</h2>
+        <div class="list num" id="perapp"></div>
+      </section>
+      <section class="box pad" aria-label="Biaya 7 hari">
+        <h2>Biaya 7 hari</h2>
+        <div class="days num" id="days"></div>
+      </section>
+      <section class="box pad" aria-label="GPU dan fallback">
+        <h2>GPU dan fallback hari ini</h2>
+        <ol class="num" id="gpus"></ol>
+        <p class="note num" id="setup"></p>
+      </section>
+    </aside>
+  </div>
+  <section id="project" aria-label="Daftar project">
+    <h2 style="font-size:18px;margin-bottom:10px">Project</h2>
+    <div class="box scroll">
+      <table class="cards">
+        <thead><tr><th scope="col" style="width:28%">Project</th><th scope="col" style="width:12%">Render hari ini</th><th scope="col" style="width:12%">Render 7 hari</th><th scope="col" style="width:12%">Biaya 7 hari</th><th scope="col" style="width:14%">Rata-rata durasi</th><th scope="col" style="width:22%">Render terakhir</th></tr></thead>
+        <tbody id="projects"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const usd = v => v == null ? "—" : (v > 0 && v < 0.005) ? "< $0,01" : "$" + Number(v).toFixed(2).replace(".", ",");
+const sec = v => v == null ? "—" : (v < 10 ? Number(v).toFixed(1).replace(".", ",") : Math.round(v)) + " dtk";
+function dur(s){ if (s == null) return "—"; s = Math.round(s);
+  const h = Math.floor(s/3600), m = Math.floor(s%3600/60), d = s%60;
+  if (h) return `${h} j ${m} m`; if (m) return d ? `${m} mnt ${String(d).padStart(2,"0")} dtk` : `${m} mnt`; return `${d} dtk`; }
+const clock = t => new Date(t*1000).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit",timeZone:"Asia/Jakarta"}).replace(".", ":");
+const name = j => `${esc(j.app)}${j.label ? " · " + esc(j.label) : ""}`;
+const short = g => g ? esc(g.replace(/^NVIDIA\s+/,"").replace(/ Generation$/,"").replace(/^RTX A/,"A")) : "—";
+const STATUS = {queued:"Nunggu",running:"Jalan",done:"Selesai",failed:"Gagal",fallback:"Gagal",cancelled:"Batal"};
+
+function bar(j){
+  const est = j.est_s, real = j.exec_s || 0;
+  if (j.status === "queued" || (j.status === "running" && j.progress == null) || (!real && j.status !== "running")) return `<span class="muted num">${est ? "est. " + dur(est) : "belum ada estimasi"}</span>`;
+  const running = j.status === "running";
+  const total = running ? real / Math.max(j.progress || 0, .01) : real;
+  const late = est && total > est * 1.15;
+  const scale = Math.max(total || 0, est || 0) || 1;
+  const width = est ? Math.round(100 * real / scale) : Math.round(100 * (running ? (j.progress || 0) : 1));
+  const tick = est ? Math.round(100 * est / scale) : null;
+  let sub = j.status === "running" ? `${dur(real)}${est ? " dari est. " + dur(est) : ""}`
+    : `${dur(real)}${est ? " vs est. " + dur(est) + (late ? `, +${Math.round(100*(real-est)/est)}%` : "") : ""}`;
+  return `<div class="track"><div class="fill${late ? " late" : ""}" style="width:${width}%"></div>${tick != null ? `<div class="tick" aria-hidden="true" style="left:${tick}%"></div>` : ""}</div><div class="sub num">${sub}</div>`;
+}
+
+function action(j){
+  if (j.status === "queued" || j.status === "running") return `<button class="link" data-act="cancel" data-id="${j.id}">Batalkan</button>`;
+  if (["failed","fallback","cancelled"].includes(j.status)) return `<button class="link" data-act="retry" data-id="${j.id}">Ulangi</button>`;
+  return (j.outputs||[]).slice(0,2).map(f => `<a href="/jobs/${j.id}/files/${encodeURIComponent(f)}">Unduh</a>`).join(" · ");
+}
+
+function jobRow(j, now){
+  const cls = {running:"running",failed:"failed",fallback:"failed",cancelled:"dim"}[j.status] || "";
+  let st = STATUS[j.status];
+  if (j.status === "running") st = j.progress == null ? "Nunggu worker" : `Jalan ${Math.round(j.progress*100)}%`;
+  if (j.status === "queued") st += ` #${j.queue_pos}`;
+  const gpu = j.gpu ? (j.fallback ? `<span class="chip">${short(j.gpu)} fallback</span>` : short(j.gpu)) : `<span class="muted">—</span>`;
+  const wait = j.delay_s != null || j.dispatch_s != null ? `${sec(j.delay_s)} / ${sec(j.dispatch_s)}` : "—";
+  const cost = j.status === "queued" ? `± ${usd((j.est_s||0) * RATE / 3600)}` : usd(j.cost_usd);
+  let ket = [];
+  if (j.status === "running" && j.note) ket.push(esc(j.note));
+  if (j.status === "running" && j.est_s && j.exec_s != null) ket.push(`sisa ± ${dur(Math.max(0, j.est_s - j.exec_s))}`);
+  if (j.status === "queued" && j.eta_start) ket.push(`± ${clock(j.eta_start)}`);
+  if (j.error && j.status !== "done") ket.push(`<span class="${j.status === "cancelled" ? "" : "red"}">${esc(j.error.split("\n")[0].slice(0,120))}</span>`);
+  if (j.status === "done" && j.est_s && j.exec_s && j.exec_s <= j.est_s * 1.15) ket.push("tepat waktu");
+  const act = action(j); if (act) ket.push(act);
+  return `<tr class="${cls}"><th scope="row">${name(j)}</th><td data-k="Status" class="st-${j.status === "fallback" ? "failed" : j.status}">${st}</td><td data-k="GPU">${gpu}</td><td data-k="Nunggu / kirim" class="num">${wait}</td><td data-k="Estimasi vs nyata" class="bar-cell">${bar(j)}</td><td data-k="Biaya" class="num">${cost}</td><td data-k="Keterangan" class="muted">${ket.join(" · ")}</td></tr>`;
+}
+
+let RATE = 0.58;
+function render(d){
+  RATE = d.setup.rate_usd_hr;
+  const t = d.totals, L = d.limits;
+  $("stamp").textContent = `${d.setup.backend === "mock" ? "Mode coba (mock) · " : ""}${new Date(d.now*1000).toLocaleString("id-ID",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit",timeZone:"Asia/Jakarta"}).replace(".", ":")} WIB`;
+  const pct = L.day_usd ? Math.round(100 * t.cost_today / L.day_usd) : 0;
+  const bal = d.balance.usd;
+  $("analitik").innerHTML = [
+    ["Jalan / nunggu", `${t.running} / ${t.queued}`],
+    ["Selesai hari ini", `${t.done_today}${t.failed_today ? ` <small class="red">${t.failed_today} gagal</small>` : ""}`],
+    ["Biaya hari ini", usd(t.cost_today)],
+    ["Waktu GPU", dur(t.gpu_s_today)],
+    ["Dispatcher rata-rata", sec(t.avg_dispatch_s)],
+    [`Batas harian ${usd(L.day_usd).replace(",00","")}`, `${pct}% <small>sisa ${usd(Math.max(0, L.day_usd - t.cost_today))}</small>`, pct >= 100 ? "over" : pct >= 70 ? "warn" : ""],
+    ["Saldo RunPod", bal == null ? "—" : `${usd(bal)} <small class="muted">≈ ${dur(d.balance.hours_left*3600)}</small>`, "bal"],
+  ].map(([k,v,c]) => `<div class="stat ${c||""}"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+
+  const ep = d.endpoint || {};
+  $("alert").hidden = !ep.error;
+  if (ep.error) $("alert").textContent = `RunPod tidak bisa dibaca: ${ep.error}`;
+
+  $("jobs").innerHTML = d.jobs.length ? d.jobs.map(j => jobRow(j, d.now)).join("")
+    : `<tr><td colspan="7" class="empty">Belum ada job hari ini. Kirim job dari project lewat POST /jobs/bundle (lihat README).</td></tr>`;
+
+  const today = d.projects.filter(p => p.today).sort((a,b) => b.cost_today - a.cost_today);
+  const top = Math.max(...today.map(p => p.cost_today), 0.0001);
+  $("perapp").innerHTML = today.length ? today.map(p => `<div><div class="row"><span>${esc(p.app)}</span><span>${usd(p.cost_today)} · ${p.today} job</span></div><div class="mini"><div style="width:${Math.round(100*p.cost_today/top)}%"></div></div></div>`).join("")
+    : `<span class="muted">Belum ada biaya hari ini.</span>`;
+
+  const maxDay = Math.max(...d.days.map(x => x.cost), 0.0001);
+  $("days").innerHTML = d.days.map(x => `<div title="${x.day}: ${usd(x.cost)}"><span style="height:${Math.round(100*x.cost/maxDay)}%"></span>${x.day.slice(8)}</div>`).join("");
+
+  const used = Object.fromEntries(d.gpus.map(g => [short(g.gpu), g]));
+  const prio = d.setup.gpu_priority.map(p => short(p));
+  const lines = prio.map((p,i) => { const g = Object.entries(used).find(([k]) => k.includes(p) || p.includes(k));
+    return `<li>${esc(p)} · ${g ? `${g[1].jobs} job${i ? " (fallback)" : ""}` : "belum dipakai"}</li>`; });
+  d.gpus.filter(g => !prio.some(p => short(g.gpu).includes(p) || p.includes(short(g.gpu)))).forEach(g => lines.push(`<li>${short(g.gpu)} · ${g.jobs} job (di luar daftar)</li>`));
+  $("gpus").innerHTML = lines.join("");
+  const w = ep.workers ? ` · worker jalan ${ep.workers.running ?? 0}, idle ${ep.workers.idle ?? 0}` : "";
+  $("setup").innerHTML = `Tarif ${usd(RATE)}/jam · idle ${d.setup.idle_s} dtk${w}<br>Batas biaya ${usd(L.job_usd)} per job · ${usd(L.day_usd)} per hari`;
+
+  $("projects").innerHTML = d.projects.length ? d.projects.map(p => {
+    const last = p.last ? `${clock(p.last.at)}${p.last.label ? " · " + esc(p.last.label) : ""}` : "—";
+    return `<tr><th scope="row">${esc(p.app)}</th><td data-k="Render hari ini" class="num">${p.today}</td><td data-k="Render 7 hari" class="num">${p.week}</td><td data-k="Biaya 7 hari" class="num">${usd(p.cost_week)}</td><td data-k="Rata-rata durasi" class="num">${dur(p.avg_exec_s)}</td><td data-k="Render terakhir" class="num muted">${last}</td></tr>`;
+  }).join("") : `<tr><td colspan="6" class="empty">Project muncul di sini setelah mengirim job pertama.</td></tr>`;
+}
+
+async function load(){
+  try {
+    const r = await fetch("/api/dashboard");
+    if (!r.ok) throw new Error(r.status);
+    render(await r.json());
+  } catch (e) {
+    $("alert").hidden = false;
+    $("alert").textContent = `Dashboard tidak bisa memuat data dari server (${e.message}). Mencoba lagi…`;
+  }
+}
+
+document.addEventListener("click", async ev => {
+  const b = ev.target.closest("button[data-act]");
+  if (!b) return;
+  b.disabled = true;
+  b.textContent = b.dataset.act === "cancel" ? "Membatalkan…" : "Mengirim ulang…";
+  const r = await fetch(`/jobs/${b.dataset.id}/${b.dataset.act}`, {method:"POST"});
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    $("alert").hidden = false;
+    $("alert").textContent = e.detail || `Aksi gagal (${r.status})`;
+  }
+  load();
+});
+
+document.querySelectorAll("nav a").forEach(a => a.addEventListener("click", () => {
+  document.querySelectorAll("nav a").forEach(x => x.classList.toggle("on", x === a));
+}));
+
+load();
+setInterval(load, 3000);
+</script>
+</body>
+</html>

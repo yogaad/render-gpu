@@ -1,0 +1,39 @@
+# Image worker RunPod Serverless render-gpu: satu image umum untuk semua project.
+# Isi: Python 3.12 + SDK runpod, Node 22, Chromium headless (Remotion/HyperFrames),
+# ffmpeg Debian (punya h264_nvenc; driver NVENC datang dari host saat runtime).
+# Whisper opsional: docker build --build-arg WITH_WHISPER=1 (image +±3 GB).
+FROM node:22-bookworm-slim AS node
+
+FROM python:3.12-slim-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility,video \
+    CHROME_PATH=/usr/bin/chromium \
+    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium \
+    PUPPETEER_SKIP_DOWNLOAD=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ffmpeg chromium fonts-dejavu-core fonts-noto-color-emoji ca-certificates \
+      git curl xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && node --version && npm --version
+
+RUN pip install --no-cache-dir "runpod>=1.7,<3"
+
+ARG WITH_WHISPER=0
+# av dipin 13.1.0: faster-whisper 1.x memakai API PyAV yang hilang di av>=14.
+RUN if [ "$WITH_WHISPER" = "1" ]; then \
+      pip install --no-cache-dir "faster-whisper>=1.0,<2" "av==13.1.0" numpy \
+        nvidia-cublas-cu12 nvidia-cudnn-cu12 nvidia-cuda-runtime-cu12 \
+      && python3 -c "from faster_whisper import download_model; download_model('large-v3-turbo', output_dir='/opt/models/whisper-large-v3-turbo')"; \
+    fi
+ENV HF_HUB_OFFLINE=1
+
+COPY handler.py ytclip_render.py asr.py /worker/
+WORKDIR /worker
+CMD ["python3", "-u", "/worker/handler.py"]

@@ -1,0 +1,172 @@
+"""Antrean SQLite + token file sementara."""
+import json
+import secrets
+import sqlite3
+import threading
+import time
+import uuid
+
+from . import config
+
+_lock = threading.Lock()
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY,
+  app TEXT NOT NULL,                -- nama project pengirim (header x-app)
+  kind TEXT NOT NULL,               -- bundle | render | asr
+  label TEXT,
+  status TEXT NOT NULL,             -- queued|running|done|failed|cancelled|fallback
+  params_json TEXT NOT NULL DEFAULT '{}',
+  material_path TEXT,
+  result_json TEXT,
+  error TEXT,
+  runpod_id TEXT,
+  gpu TEXT,
+  progress REAL,
+  progress_note TEXT,
+  dispatch_s REAL,                  -- lama panggilan /run ke RunPod
+  delay_s REAL,                     -- antre di RunPod + boot worker
+  exec_s REAL,                      -- waktu kerja worker
+  est_s REAL,                       -- estimasi durasi saat job masuk
+  cost_usd REAL DEFAULT 0,
+  batch_id TEXT,
+  dedupe_key TEXT,
+  cancel_requested INTEGER DEFAULT 0,
+  created_at REAL NOT NULL,
+  started_at REAL,
+  finished_at REAL,
+  updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
+CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created_at);
+CREATE TABLE IF NOT EXISTS tokens (
+  token TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  purpose TEXT NOT NULL,            -- download | upload
+  expires_at REAL NOT NULL
+);
+"""
+
+ACTIVE = ("queued", "running")
+
+
+def _conn():
+    c = sqlite3.connect(str(config.DB_PATH), check_same_thread=False)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA journal_mode=WAL")
+    c.executescript(SCHEMA)
+    c.commit()
+    return c
+
+
+_db = _conn()
+
+
+def _all(sql, args=()):
+    with _lock:
+        return [dict(r) for r in _db.execute(sql, args).fetchall()]
+
+
+def _one(sql, args=()):
+    rows = _all(sql, args)
+    return rows[0] if rows else None
+
+
+def _exec(sql, args=()):
+    with _lock:
+        _db.execute(sql, args)
+        _db.commit()
+
+
+def new_id():
+    return uuid.uuid4().hex[:12]
+
+
+def new_job(app, kind, params=None, material_path=None, label=None,
+            batch_id=None, dedupe_key=None, est_s=None, jid=None):
+    jid = jid or new_id()
+    now = time.time()
+    _exec("INSERT INTO jobs (id, app, kind, label, status, params_json, material_path,"
+          " batch_id, dedupe_key, est_s, created_at, updated_at)"
+          " VALUES (?,?,?,?,'queued',?,?,?,?,?,?,?)",
+          (jid, app, kind, label, json.dumps(params or {}), material_path,
+           batch_id, dedupe_key, est_s, now, now))
+    return jid
+
+
+def get_job(jid):
+    return _one("SELECT * FROM jobs WHERE id=?", (jid,))
+
+
+def update_job(jid, **fields):
+    fields["updated_at"] = time.time()
+    cols = ", ".join(f"{k}=?" for k in fields)
+    _exec(f"UPDATE jobs SET {cols} WHERE id=?", (*fields.values(), jid))
+
+
+def jobs_with_status(*statuses):
+    q = ",".join("?" * len(statuses))
+    return _all(f"SELECT * FROM jobs WHERE status IN ({q}) ORDER BY created_at", statuses)
+
+
+def jobs_since(ts):
+    return _all("SELECT * FROM jobs WHERE created_at>=? OR status IN ('queued','running')"
+                " ORDER BY created_at DESC", (ts,))
+
+
+def find_by_dedupe(key, ttl=3600):
+    return _one("SELECT * FROM jobs WHERE dedupe_key=? AND created_at>=? AND status IN"
+                " ('queued','running','done') ORDER BY created_at DESC LIMIT 1",
+                (key, time.time() - ttl))
+
+
+def avg_exec_s(app, kind, limit=10):
+    rows = _all("SELECT exec_s FROM jobs WHERE app=? AND kind=? AND status='done'"
+                " AND exec_s>0 ORDER BY finished_at DESC LIMIT ?", (app, kind, limit))
+    return sum(r["exec_s"] for r in rows) / len(rows) if rows else None
+
+
+def day_start(ts=None):
+    """Awal hari WIB (UTC+7) dalam epoch."""
+    ts = ts or time.time()
+    return ts - ((ts + 7 * 3600) % 86400)
+
+
+def spent_since(ts):
+    row = _one("SELECT COALESCE(SUM(cost_usd),0) s FROM jobs WHERE finished_at>=?", (ts,))
+    return float(row["s"])
+
+
+def finished_before(ts):
+    return _all("SELECT * FROM jobs WHERE finished_at IS NOT NULL AND finished_at<?", (ts,))
+
+
+# ---------------- token file sementara ----------------
+
+def create_token(job_id, path, purpose):
+    token = secrets.token_urlsafe(32)
+    _exec("INSERT INTO tokens (token, job_id, path, purpose, expires_at) VALUES (?,?,?,?,?)",
+          (token, job_id, str(path), purpose, time.time() + config.TOKEN_TTL_SECONDS))
+    return token
+
+
+def resolve_token(token):
+    rec = _one("SELECT * FROM tokens WHERE token=?", (token,))
+    if rec and rec["expires_at"] < time.time():
+        delete_job_tokens(rec["job_id"])
+        return None
+    return rec
+
+
+def delete_job_tokens(job_id):
+    _exec("DELETE FROM tokens WHERE job_id=?", (job_id,))
+
+
+def job_view(job):
+    v = dict(job)
+    v["params"] = json.loads(v.pop("params_json") or "{}")
+    v["result"] = json.loads(v.pop("result_json")) if v.get("result_json") else None
+    v.pop("dedupe_key", None)
+    return v

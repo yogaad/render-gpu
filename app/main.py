@@ -1,0 +1,278 @@
+"""API + dashboard render-gpu (FastAPI, port 47210).
+
+Dashboard      GET  /                       satu halaman: antrean, biaya, project
+               GET  /api/dashboard          data dashboard (JSON)
+Job            POST /jobs                   job render|asr|bundle dari file di server
+               POST /jobs/bundle            unggah bundel project (.tar.gz) + perintah render
+               GET  /jobs/{id}              status + hasil
+               POST /jobs/{id}/cancel       batalkan
+               POST /jobs/{id}/retry        kirim ulang job dengan bahan yang sama
+               GET  /jobs/{id}/files/{name} unduh file hasil
+ASR (ytclip)   POST /v1/audio/transcriptions  sinkron, kompatibel OpenAI
+Worker         GET/POST /f/{token}          tautan sementara tarik bahan / unggah hasil
+               GET  /health
+"""
+import asyncio
+import contextlib
+import hashlib
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+
+from . import config, dashboard, db, media, service
+
+STATIC = Path(__file__).parent / "static"
+KINDS = ("bundle", "render", "asr")
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_app):
+    threading.Thread(target=service.run_loop, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="render-gpu", lifespan=lifespan)
+
+
+def _check_key(request):
+    if not config.API_KEY:
+        return
+    if (request.headers.get("authorization") == f"Bearer {config.API_KEY}"
+            or request.headers.get("x-api-key") == config.API_KEY):
+        return
+    raise HTTPException(401, "kunci API tidak valid")
+
+
+def _caller(request, body_app=None):
+    return str(request.headers.get("x-app") or body_app or "unknown")[:64]
+
+
+def _batch_id(request, params):
+    b = request.headers.get("x-batch-id") or params.get("batch_id")
+    if b is not None and (not isinstance(b, str) or not b.strip() or len(b) > 64):
+        raise HTTPException(400, "batch_id tidak valid (string, maks 64 karakter)")
+    return b.strip() if b else None
+
+
+def _new(app_name, kind, params, material, label=None, batch_id=None, jid=None,
+         dedupe_key=None):
+    if kind == "asr" and not config.ASR_ENABLED:
+        raise HTTPException(503, "ASR GPU nonaktif (RG_ASR_ENABLED=0)")
+    return db.new_job(app_name, kind, params, material and str(material), label=label,
+                      batch_id=batch_id, jid=jid, dedupe_key=dedupe_key,
+                      est_s=db.avg_exec_s(app_name, kind))
+
+
+# ---------------- dashboard ----------------
+
+@app.get("/", response_class=HTMLResponse)
+def dashboard_page():
+    return (STATIC / "dashboard.html").read_text()
+
+
+@app.get("/api/dashboard")
+def dashboard_data():
+    return dashboard.build()
+
+
+@app.get("/health")
+def health():
+    running = db.jobs_with_status("running")
+    queued = db.jobs_with_status("queued")
+    return {"ok": True, "version": config.APP_VERSION, "deployed_at": config.APP_DEPLOYED_AT,
+            "backend": config.RUNPOD_BACKEND, "endpoint_set": bool(config.ENDPOINT_ID),
+            "running": len(running), "queued": len(queued),
+            "spent_today_usd": round(db.spent_since(db.day_start()), 4),
+            "max_job_usd": config.MAX_JOB_USD, "max_day_usd": config.MAX_DAY_USD,
+            "asr_enabled": config.ASR_ENABLED}
+
+
+# ---------------- job ----------------
+
+@app.post("/jobs", status_code=201)
+def create_job(body: dict, request: Request):
+    _check_key(request)
+    kind = body.get("kind")
+    if kind not in KINDS:
+        raise HTTPException(400, f"kind harus salah satu dari {', '.join(KINDS)}")
+    params = body.get("params") or {}
+    if not isinstance(params, dict):
+        raise HTTPException(400, "params harus objek JSON")
+    if not body.get("material_path"):
+        raise HTTPException(400, "material_path wajib")
+    material = media.resolve_material(body["material_path"])
+    media.validate(material, kind)
+    if kind == "bundle" and not params.get("command"):
+        raise HTTPException(400, "params.command wajib untuk job bundle")
+    jid = _new(_caller(request, body.get("app")), kind, params, material,
+               label=body.get("label"), batch_id=_batch_id(request, params))
+    return {"id": jid, "status": "queued"}
+
+
+@app.post("/jobs/bundle", status_code=201)
+async def create_bundle_job(request: Request):
+    """Multipart: file (.tar.gz project), command, outputs (pola glob, dipisah
+    koma), label, workdir, timeout_s, env (JSON). Header x-app = nama project."""
+    _check_key(request)
+    form = await request.form()
+    upload = form.get("file")
+    command = form.get("command")
+    if upload is None or not command:
+        raise HTTPException(400, "field file dan command wajib")
+    params = {"command": command,
+              "outputs": [o.strip() for o in (form.get("outputs") or "out/**/*").split(",")
+                          if o.strip()]}
+    if form.get("workdir"):
+        params["workdir"] = form.get("workdir")
+    if form.get("timeout_s"):
+        params["timeout_s"] = float(form.get("timeout_s"))
+    if form.get("env"):
+        try:
+            params["env"] = json.loads(form.get("env"))
+        except ValueError:
+            raise HTTPException(400, "env harus JSON objek")
+    jid = db.new_id()
+    dest = config.JOBS_DIR / jid / (Path(upload.filename or "bundle.tar.gz").name)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with open(dest, "wb") as f:
+        while chunk := await upload.read(1 << 20):
+            f.write(chunk)
+    _new(_caller(request, form.get("app")), "bundle", params, dest,
+         label=form.get("label"), jid=jid)
+    return {"id": jid, "status": "queued"}
+
+
+def _job_or_404(job_id):
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404, "job tidak ditemukan")
+    return job
+
+
+@app.get("/jobs/{job_id}")
+def get_job(job_id: str):
+    return db.job_view(_job_or_404(job_id))
+
+
+@app.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, request: Request):
+    job = _job_or_404(job_id)
+    app_name = request.headers.get("x-app")
+    if app_name and app_name != job["app"]:
+        raise HTTPException(403, "job ini milik project lain")
+    action = service.request_cancel(job)
+    view = db.job_view(db.get_job(job_id))
+    view["cancel_action"] = action
+    return JSONResponse(status_code=202 if action == "cancelling" else 200, content=view)
+
+
+@app.post("/jobs/{job_id}/retry", status_code=201)
+def retry_job(job_id: str):
+    job = _job_or_404(job_id)
+    if job["status"] in db.ACTIVE:
+        raise HTTPException(409, "job masih berjalan")
+    if not job["material_path"] or not Path(job["material_path"]).is_file():
+        raise HTTPException(410, "bahan job sudah tidak ada, kirim ulang dari project")
+    params = json.loads(job["params_json"] or "{}")
+    jid = db.new_id()
+    material = job["material_path"]
+    if Path(material).is_relative_to(config.JOBS_DIR / job["id"]):
+        # bundel milik job lama: tautkan ke folder job baru supaya umur file ikut job baru
+        new = config.JOBS_DIR / jid / Path(material).name
+        new.parent.mkdir(parents=True, exist_ok=True)
+        os.link(material, new)
+        material = new
+    _new(job["app"], job["kind"], params, material, label=job["label"],
+         batch_id=job["batch_id"], jid=jid)
+    return {"id": jid, "status": "queued", "retry_of": job_id}
+
+
+@app.get("/jobs/{job_id}/files/{name}")
+def job_file(job_id: str, name: str):
+    _job_or_404(job_id)
+    p = config.RESULTS_DIR / job_id / Path(name).name
+    if not p.is_file():
+        raise HTTPException(404, "file tidak ada")
+    return FileResponse(str(p), filename=p.name)
+
+
+# ---------------- tautan sementara untuk worker ----------------
+
+@app.get("/f/{token}")
+def download_file(token: str):
+    rec = db.resolve_token(token)
+    if not rec or rec["purpose"] != "download":
+        raise HTTPException(404, "tautan tidak valid atau kedaluwarsa")
+    p = Path(rec["path"])
+    if not p.is_file():
+        raise HTTPException(404, "file sudah tidak ada")
+    if config.DOWNLOAD_MODE == "xaccel" and (host := media.to_xaccel(p)):
+        return Response(headers={"X-Accel-Redirect": config.XACCEL_PREFIX + host})
+    return FileResponse(str(p), filename=p.name)
+
+
+@app.post("/f/{token}")
+async def upload_file(token: str, request: Request):
+    rec = db.resolve_token(token)
+    if not rec or rec["purpose"] != "upload":
+        raise HTTPException(404, "tautan tidak valid atau kedaluwarsa")
+    name = Path(request.query_params.get("name", "")).name
+    if not name or name.startswith("."):
+        raise HTTPException(400, "parameter name wajib")
+    dest = Path(rec["path"])
+    dest.mkdir(parents=True, exist_ok=True)
+    part = dest / (name + ".part")
+    size = 0
+    with open(part, "wb") as f:
+        async for chunk in request.stream():
+            f.write(chunk)
+            size += len(chunk)
+    os.replace(part, dest / name)
+    return {"ok": True, "name": name, "bytes": size}
+
+
+# ---------------- transkripsi sinkron (ytclip) ----------------
+
+@app.post("/v1/audio/transcriptions")
+async def transcriptions(request: Request):
+    _check_key(request)
+    if not config.ASR_ENABLED:
+        raise HTTPException(503, "ASR GPU nonaktif (RG_ASR_ENABLED=0)")
+    form = await request.form()
+    upload = form.get("file")
+    if upload is None:
+        raise HTTPException(400, "field 'file' wajib")
+    raw = await upload.read()
+    language = form.get("language")
+    model = form.get("model") or "whisper-large-v3-turbo"
+    # Pemanggil bisa mengulang POST yang sama; hash file+parameter menempel ke job yang sama.
+    key = hashlib.sha256(raw + json.dumps([model, language]).encode()).hexdigest()
+    job = db.find_by_dedupe(key)
+    if job is None:
+        jid = db.new_id()
+        dest = config.JOBS_DIR / jid / (Path(upload.filename or "audio.flac").name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(raw)
+        try:
+            media.validate(dest, "asr")
+        except HTTPException:
+            dest.unlink()
+            raise
+        _new(_caller(request), "asr", {"language": language, "model": model}, dest,
+             jid=jid, dedupe_key=key)
+        job = db.get_job(jid)
+    deadline = time.time() + config.TRANSCRIBE_WAIT_TIMEOUT
+    while True:
+        job = db.get_job(job["id"])
+        if job["status"] == "done":
+            return JSONResponse(json.loads(job["result_json"])["transcript"])
+        if job["status"] not in db.ACTIVE:
+            raise HTTPException(502, f"GPU ASR tidak tersedia: {job['error'] or job['status']}")
+        if time.time() > deadline:
+            raise HTTPException(502, "GPU ASR melewati batas tunggu; hasil tetap disimpan untuk retry")
+        await asyncio.sleep(2)
