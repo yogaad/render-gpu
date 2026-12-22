@@ -40,7 +40,8 @@ render, dan worker mati sendiri setelah 5 detik menganggur (tidak ditagih saat d
    mkdir -p ~/.config/render-gpu
    nano ~/.config/render-gpu/dispatcher.env     # RUNPOD_API_KEY dan RG_API_KEY
    chmod 600 ~/.config/render-gpu/dispatcher.env
-   sudo docker compose up -d                    # baca ulang env
+   sudo docker compose up -d --force-recreate render-gpu   # env baru baru terbaca kalau container dibuat ulang
+   curl -s http://127.0.0.1:47210/health        # harus api_key_set: true dan endpoint_set: true
    ```
 
    Yang wajib diisi di file itu hanya dua kunci: `RUNPOD_API_KEY` (dari RunPod → Settings →
@@ -410,6 +411,26 @@ dicek isinya, didorong ke registry lokal `localhost:5000`, lalu dideploy ke imei
 lewat SSH dengan kunci yang hanya boleh menjalankan `deploy <sha>` (skrip
 `~/exort/deploy-render-gpu-remote.sh` di server: gerbang slot, antre global, pull + up,
 cek `/health`). Push ke `develop` tidak men-deploy apa pun.
+
+### Deploy manual (runner mati atau kuota Actions habis)
+
+```bash
+cd ~/render-gpu && git checkout master && git pull --ff-only
+APP_VERSION=$(git rev-parse --short HEAD) sudo -E docker compose build
+APP_VERSION=$(git rev-parse --short HEAD) sudo -E docker compose up -d --force-recreate render-gpu
+curl -s https://rungpu.imeijistudio.org/health
+```
+
+Tanpa `APP_VERSION`, `/health` menulis `"version": null`. Itu cuma label, server tetap jalan.
+
+### Kalau ada yang aneh
+
+- `api_key_set: false` di `/health`: baris `RG_API_KEY=` belum ada atau masih kosong di
+  `~/.config/render-gpu/dispatcher.env`. Isi, lalu `sudo docker compose up -d --force-recreate render-gpu`.
+  `docker compose restart` tidak membaca ulang env file.
+- `endpoint_set: false`: `RG_ENDPOINT_ID` kosong (bawaan compose: `o3qnd6c271n96f`).
+- Job antre lama, RunPod bilang "100% max workers busy" tapi 0 worker jalan: worker release lama
+  memegang slot. Di console endpoint, ubah max workers ke 0, simpan, lalu kembalikan ke 1.
 
 ## Catatan versi ini (22 Des 2026)
 
