@@ -111,6 +111,18 @@ Isi image: Python 3.12 + SDK `runpod` + Pillow + numpy, Node 22 + npm, Chromium 
 juga di env `CHROME_PATH` dan `PUPPETEER_EXECUTABLE_PATH`), ffmpeg 8.1 statis (BtbN) dengan
 `h264_nvenc`, font DejaVu dan Noto Color Emoji.
 
+**NVENC tidak selalu ada.** Di host RunPod yang punya banyak GPU, driver 570 ke atas sering
+menolak NVENC di kontainer ("OpenEncodeSessionEx failed: unsupported device"). Itu bug driver
+NVIDIA, bukan image ini. Worker mengecek NVENC sekali saat nyala, lalu perintah bundel dapat:
+
+| Env | Isi |
+|---|---|
+| `RG_NVENC` | `1` kalau NVENC jalan, `0` kalau tidak |
+| `RG_VCODEC` | `h264_nvenc` atau `libx264` |
+
+Pakai `-c:v "$RG_VCODEC"` di perintah ffmpeg supaya render tetap jalan di GPU mana pun.
+Hasil job juga memuat `nvenc: true/false`. ytclip otomatis pindah ke libx264.
+
 ## 3. Buat endpoint RunPod Serverless
 
 RunPod → Serverless → **New Endpoint** → Custom → Docker image:
@@ -173,7 +185,7 @@ python3 scripts/kirim_job.py --app story-ai --label part2 --dir ~/story-ai-edito
 
 # ffmpeg saja
 python3 scripts/kirim_job.py --app story-ai --label naskah2 --dir ./naskah2 \
-  --command "mkdir -p out && ffmpeg -i in.mp4 -c:v h264_nvenc -b:v 6M out/final.mp4" --outputs "out/final.mp4"
+  --command 'mkdir -p out && ffmpeg -i in.mp4 -c:v "$RG_VCODEC" -b:v 6M out/final.mp4' --outputs "out/final.mp4"
 ```
 
 `.git` dan `node_modules` tidak ikut dikirim (`--exclude` untuk mengubah), jadi

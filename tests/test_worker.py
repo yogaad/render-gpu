@@ -63,3 +63,17 @@ def test_progress_terakhir_terkirim_sebelum_return(monkeypatch):
     assert out["ok"]
     assert sent and sent[-1] == "unggah hasil"      # sudah terkirim saat handler return
     assert "p1" not in handler._senders
+
+
+def test_perintah_dapat_rg_vcodec(monkeypatch):
+    """NVENC bisa ditolak driver RunPod; perintah bundel dapat RG_NVENC/RG_VCODEC."""
+    from worker import handler
+    handler.on_progress = lambda payload: None
+    monkeypatch.setenv("RG_FAKE_GPU", "NVIDIA GeForce RTX 4090")
+    for nv, codec in (("0", "libx264"), ("1", "h264_nvenc")):
+        monkeypatch.setenv("RG_FAKE_NVENC", nv)
+        out = handler.handler({"id": "t", "input": {"kind": "bundle", "params": {
+            "command": 'mkdir out && printf "$RG_NVENC $RG_VCODEC" > out/e.txt',
+            "outputs": ["out/e.txt"]}}})
+        assert base64.b64decode(out["outputs"][0]["b64"]).decode() == f"{nv} {codec}"
+        assert out["nvenc"] is (nv == "1")

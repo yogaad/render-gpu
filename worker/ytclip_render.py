@@ -37,11 +37,13 @@ def _encode(base, dest, dur=None):
     dur -> '-t' di posisi OPSI KELUARAN (sesudah semua -i): menaruhnya di
     antara dua -i membuatnya terbaca sebagai opsi masukan input berikutnya
     (bug cabang logo: durasi klip lari ke panjang bahan)."""
+    from nvenc import nvenc_ok
     potong = ["-t", str(dur)] if dur else []
-    r = sh(base + potong + ["-c:v", "h264_nvenc", "-preset", "p4", "-b:v", "6M",
-                            "-c:a", "aac", str(dest)])
-    if r.returncode == 0 and dest.exists():
-        return True
+    if nvenc_ok():
+        r = sh(base + potong + ["-c:v", "h264_nvenc", "-preset", "p4", "-b:v", "6M",
+                                "-c:a", "aac", str(dest)])
+        if r.returncode == 0 and dest.exists():
+            return True
     r = sh(base + potong + ["-c:v", "libx264", "-preset", "medium", "-crf", "20",
                             "-c:a", "aac", str(dest)])
     if r.returncode != 0:

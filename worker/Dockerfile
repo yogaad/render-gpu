@@ -1,7 +1,8 @@
 # Image worker RunPod Serverless render-gpu: satu image umum untuk semua project.
 # Isi: Python 3.12 + SDK runpod + Pillow/numpy, Node 22, Chromium headless (Remotion/HyperFrames),
-# ffmpeg 8.1 statis BtbN (nvenc dengan header NVENC terbaru; ffmpeg 5.1 Debian ditolak driver
-# RunPod 595: "OpenEncodeSessionEx failed: unsupported device"). Driver NVENC datang dari host.
+# ffmpeg 8.1 statis BtbN (header NVENC terbaru). Driver NVENC datang dari host. Catatan: di host
+# multi-GPU dengan driver >=570, NVENC bisa ditolak ("unsupported device") karena bug driver;
+# handler mengecek sekali per worker dan memberi RG_VCODEC (h264_nvenc atau libx264).
 # Whisper opsional: docker build --build-arg WITH_WHISPER=1 (image +±3 GB).
 FROM node:22-bookworm-slim AS node
 
@@ -43,6 +44,6 @@ RUN if [ "$WITH_WHISPER" = "1" ]; then \
     fi
 ENV HF_HUB_OFFLINE=1
 
-COPY handler.py ytclip_render.py asr.py /worker/
+COPY handler.py ytclip_render.py asr.py nvenc.py /worker/
 WORKDIR /worker
 CMD ["python3", "-u", "/worker/handler.py"]

@@ -27,7 +27,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))   # ytclip_render, asr
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # ytclip_render, asr, nvenc
+
+from nvenc import nvenc_ok  # noqa: E402
 
 INLINE_MAX = 13 * 1024 * 1024
 on_progress = None          # dipasang mock lokal; di RunPod pakai progress_update
@@ -157,7 +159,10 @@ def run_bundle(job, work, bundle, params):
         with tarfile.open(bundle, "r:*") as tar:
             tar.extractall(proj, filter="data")
     cwd = _inside(proj, params.get("workdir") or ".")
-    env = {**os.environ, **{str(k): str(v) for k, v in (params.get("env") or {}).items()}}
+    nv = nvenc_ok()
+    env = {**os.environ, "RG_NVENC": "1" if nv else "0",
+           "RG_VCODEC": "h264_nvenc" if nv else "libx264",
+           **{str(k): str(v) for k, v in (params.get("env") or {}).items()}}
     report(job, 0.02, "bundel siap, mulai render")
     proc = subprocess.Popen(["bash", "-lc", command], cwd=cwd, env=env, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1)
@@ -245,6 +250,7 @@ def handler(job):
                 listed.append(item)
             result["outputs"] = listed
         result["gpu"] = gpu_name()
+        result["nvenc"] = nvenc_ok()
         result["work_s"] = round(time.time() - t0, 2)
         return result
     except Exception as e:
