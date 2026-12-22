@@ -83,12 +83,17 @@ def build():
             p["exec"].append(j["exec_s"])
         if p["last"] is None or j["created_at"] > p["last"]["at"]:
             p["last"] = {"at": j["created_at"], "label": j["label"]}
+    switches = {p["app"]: p for p in db.all_projects()}
+    for name in switches:                 # project yang render lokal tetap muncul
+        projects[name]
     project_rows = sorted(({"app": k, "today": v["today"], "week": v["week"],
                             "cost_today": round(v["cost_today"], 4),
                             "cost_week": round(v["cost_week"], 4),
-                            "avg_exec_s": _avg(v["exec"]), "last": v["last"]}
+                            "avg_exec_s": _avg(v["exec"]), "last": v["last"],
+                            "cloud": bool(switches.get(k, {}).get("cloud")),
+                            "last_check_at": switches.get(k, {}).get("last_check_at")}
                            for k, v in projects.items()),
-                          key=lambda r: -r["cost_week"])
+                          key=lambda r: (-r["cost_week"], r["app"]))
 
     # GPU hari ini
     gpus = defaultdict(lambda: {"jobs": 0, "fallback": False})

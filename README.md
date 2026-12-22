@@ -182,6 +182,43 @@ Perintah lain bisa mencetak `RG_PROGRESS 0.42 teks bebas` (angka 0–1).
 worker boot) → `done` | `failed` | `cancelled` | `fallback`. `fallback` berarti job tidak
 dikirim (batas harian tercapai atau RunPod menolak), jadi project sebaiknya render lokal.
 
+### Saklar render cloud per project
+
+Tiap project punya saklar **Render cloud** di tabel project dashboard. Sebelum render,
+project tanya statusnya, lalu pilih jalur:
+
+| Jawaban | Yang dilakukan project |
+|---|---|
+| `"cloud": true` | kirim bundel ke render-gpu (`kirim_job.py` / `POST /jobs/bundle`), tunggu, ambil hasil |
+| `"cloud": false` | render di mesin sendiri pakai image Docker worker yang sama |
+| server tidak bisa dihubungi / error / timeout | render lokal + tulis peringatan di log |
+
+Project yang belum pernah tanya otomatis terdaftar dengan saklar **mati** dan langsung
+muncul di dashboard, jadi saklarnya bisa dinyalakan dari sana. Saklar hanya bisa diubah
+dari dashboard (`POST`, ikut terbuka hanya di `127.0.0.1`/tunnel seperti tombol lain).
+
+```bash
+curl -s -H "x-api-key: $RG_API_KEY" http://127.0.0.1:47210/projects/story-ai/cloud
+# -> {"app": "story-ai", "cloud": false, "updated_at": 1766416000.0, "registered_now": false}
+```
+
+Contoh di skrip render project (bash), dengan fallback ke lokal:
+
+```bash
+RG=${RG_SERVER:-http://127.0.0.1:47210}
+mode=$(curl -fsS --max-time 5 -H "x-api-key: ${RG_API_KEY:-}" "$RG/projects/story-ai/cloud" \
+       | python3 -c 'import sys,json; print("cloud" if json.load(sys.stdin)["cloud"] else "lokal")' \
+       2>/dev/null) || { echo "PERINGATAN: render-gpu tidak bisa dihubungi, render lokal" >&2; mode=lokal; }
+if [ "$mode" = cloud ]; then
+  python3 kirim_job.py --app story-ai --dir . --command "./render.sh" --outputs "output/*.mp4" --download ./output
+else
+  docker run --rm -v "$PWD":/work -w /work ghcr.io/yogaad/render-gpu-serverless:<tag> bash -lc "./render.sh"
+fi
+```
+
+Pakai tag image yang sama dengan endpoint supaya hasil cloud dan lokal identik. Nama
+project: huruf, angka, `.`, `_`, `-`, maks 64 karakter (sama dengan header `x-app`).
+
 ## 5. API
 
 | Method | Path | Fungsi |
@@ -195,11 +232,14 @@ dikirim (batas harian tercapai atau RunPod menolak), jadi project sebaiknya rend
 | POST | `/jobs/{id}/cancel` | batalkan (header `x-app`, kalau dikirim, harus sama dengan pemilik job) |
 | POST | `/jobs/{id}/retry` | kirim ulang dengan bahan yang sama |
 | GET | `/jobs/{id}/files/{name}` | unduh hasil |
+| GET | `/projects/{app}/cloud` | status saklar render cloud (project baru otomatis terdaftar, mati); butuh kunci kalau `RG_API_KEY` diisi |
+| POST | `/projects/{app}/cloud` | JSON `{"cloud": true\|false}`, dipakai saklar dashboard |
 | POST | `/v1/audio/transcriptions` | transkripsi sinkron kompatibel OpenAI (butuh `RG_ASR_ENABLED=1`) |
 | GET/POST | `/f/{token}` | tautan sementara untuk worker (tarik bahan, unggah hasil) |
 
 Header `x-app` = nama project di dashboard. Kalau `RG_API_KEY` diisi, `POST /jobs*` dan
-transkripsi wajib `Authorization: Bearer <kunci>`.
+transkripsi, dan `GET /projects/{app}/cloud` wajib `Authorization: Bearer <kunci>`
+(atau `x-api-key: <kunci>`).
 
 ### Kontrak ytclip (tetap sama)
 
@@ -221,7 +261,8 @@ Satu halaman (desain opsi C, ringkas satu layar), segar otomatis tiap 3 detik:
 - antrean + riwayat: status, GPU (label **fallback** kalau bukan GPU pertama), waktu
   nunggu worker / kirim, estimasi vs waktu nyata, biaya, tombol Batalkan / Ulangi / Unduh
 - biaya per project hari ini, biaya 7 hari, pemakaian GPU dan fallback
-- tabel project: render hari ini, 7 hari, biaya 7 hari, rata-rata durasi, render terakhir
+- tabel project: saklar render cloud (Cloud/Lokal), render hari ini, 7 hari, biaya 7 hari,
+  rata-rata durasi, render terakhir
 
 Estimasi durasi = rata-rata 10 job selesai terakhir dari project dan jenis yang sama.
 Di layar HP, tabel berubah jadi kartu per baris.

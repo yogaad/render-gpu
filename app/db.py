@@ -47,6 +47,13 @@ CREATE TABLE IF NOT EXISTS tokens (
   purpose TEXT NOT NULL,            -- download | upload
   expires_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS projects (
+  app TEXT PRIMARY KEY,             -- nama project (sama dengan header x-app)
+  cloud INTEGER NOT NULL DEFAULT 0, -- saklar render cloud: 1 = kirim ke RunPod, 0 = render lokal
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL,
+  last_check_at REAL                -- terakhir project tanya status saklar
+);
 """
 
 ACTIVE = ("queued", "running")
@@ -170,3 +177,36 @@ def job_view(job):
     v["result"] = json.loads(v.pop("result_json")) if v.get("result_json") else None
     v.pop("dedupe_key", None)
     return v
+
+
+# ---------------- saklar render cloud per project ----------------
+
+def get_project(app):
+    return _one("SELECT * FROM projects WHERE app=?", (app,))
+
+
+def check_project(app):
+    """Dipanggil saat project tanya saklar: daftarkan (default mati) kalau belum ada."""
+    now = time.time()
+    with _lock:
+        cur = _db.execute("INSERT OR IGNORE INTO projects(app,cloud,created_at,updated_at,"
+                          "last_check_at) VALUES(?,0,?,?,?)", (app, now, now, now))
+        new = cur.rowcount == 1
+        if not new:
+            _db.execute("UPDATE projects SET last_check_at=? WHERE app=?", (now, app))
+        _db.commit()
+    return get_project(app), new
+
+
+def set_cloud(app, on):
+    now = time.time()
+    with _lock:
+        _db.execute("INSERT INTO projects(app,cloud,created_at,updated_at) VALUES(?,?,?,?) "
+                    "ON CONFLICT(app) DO UPDATE SET cloud=excluded.cloud, updated_at=excluded.updated_at",
+                    (app, int(bool(on)), now, now))
+        _db.commit()
+    return get_project(app)
+
+
+def all_projects():
+    return _all("SELECT * FROM projects")

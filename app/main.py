@@ -17,6 +17,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -90,6 +91,37 @@ def health():
             "spent_today_usd": round(db.spent_since(db.day_start()), 4),
             "max_job_usd": config.MAX_JOB_USD, "max_day_usd": config.MAX_DAY_USD,
             "asr_enabled": config.ASR_ENABLED}
+
+
+# ---------------- saklar render cloud ----------------
+
+APP_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _app_name(app_name):
+    if not APP_NAME.match(app_name):
+        raise HTTPException(400, "nama project tidak valid (huruf, angka, . _ -, maks 64)")
+    return app_name
+
+
+def _cloud_view(p):
+    return {"app": p["app"], "cloud": bool(p["cloud"]), "updated_at": p["updated_at"]}
+
+
+@app.get("/projects/{app_name}/cloud")
+def project_cloud(app_name: str, request: Request):
+    """Dipanggil project sebelum render. Project baru otomatis terdaftar dengan saklar mati."""
+    _check_key(request)
+    p, new = db.check_project(_app_name(app_name))
+    return {**_cloud_view(p), "registered_now": new}
+
+
+@app.post("/projects/{app_name}/cloud")
+def set_project_cloud(app_name: str, body: dict):
+    """Dipakai saklar di dashboard (dashboard hanya bisa dibuka dari 127.0.0.1/tunnel)."""
+    if not isinstance(body.get("cloud"), bool):
+        raise HTTPException(400, "isi body: {\"cloud\": true|false}")
+    return _cloud_view(db.set_cloud(_app_name(app_name), body["cloud"]))
 
 
 # ---------------- job ----------------
