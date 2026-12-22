@@ -101,8 +101,9 @@ def run_bundle(job, work, bundle, params):
         raise ValueError("params.command wajib untuk job bundle")
     proj = work / "project"
     proj.mkdir()
-    with tarfile.open(bundle, "r:*") as tar:
-        tar.extractall(proj, filter="data")
+    if bundle is not None:                   # tanpa bundel: perintah jalan di folder kosong
+        with tarfile.open(bundle, "r:*") as tar:
+            tar.extractall(proj, filter="data")
     cwd = _inside(proj, params.get("workdir") or ".")
     env = {**os.environ, **{str(k): str(v) for k, v in (params.get("env") or {}).items()}}
     report(job, 0.02, "bundel siap, mulai render")
@@ -163,8 +164,6 @@ def handler(job):
             name = Path(inp.get("material_name") or "bahan").name
             material = download(inp["material_url"], work / name)
         if kind == "bundle":
-            if material is None:
-                raise ValueError("job bundle butuh material_url (bundel .tar.gz)")
             result, outputs = run_bundle(job, work, material, params)
         elif kind == "render":
             from ytclip_render import render

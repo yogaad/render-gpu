@@ -30,3 +30,12 @@ def test_bundel_tes_endpoint_buang_folder_dan_path(tmp_path):
     names = tarfile.open(fileobj=io.BytesIO(raw)).getnames()
     assert "src/a.py" in names and "fonts/kecil.otf" in names
     assert not any(n.startswith((".git", "fonts/besar", "input/part1")) for n in names)
+
+
+def test_perintah_tanpa_bundel():
+    from worker import handler
+    handler.on_progress = lambda payload: None
+    out = handler.handler({"id": "t", "input": {"kind": "bundle", "params": {
+        "command": "mkdir out && ffmpeg -v error -f lavfi -i testsrc=d=1:s=160x90 out/t.mp4",
+        "outputs": ["out/t.mp4"]}}})
+    assert out["ok"] and out["outputs"][0]["bytes"] > 0 and out["outputs"][0]["b64"]
