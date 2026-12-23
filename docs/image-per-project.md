@@ -59,9 +59,10 @@ CPU 5 GHz General Purpose 8 vCPU / 32 GB ($0.0001222/detik, ±$0.44/jam), min 0 
 idle 5 detik, FlashBoot nyala, disk 20 GB, image release #7 (`9ab3232`). Endpoint GPU
 `render-gpu` tidak diubah.
 
-Aktifkan di server: `RG_ENDPOINTS=orbquoted=1quht568uavsln` di `dispatcher.env`, lalu
-`sudo docker compose up -d --force-recreate render-gpu` (butuh master yang sudah memuat
-dukungan `RG_ENDPOINTS`).
+Aktifkan di server: `RG_CPU_ENDPOINTS=orbquoted=1quht568uavsln` di `dispatcher.env`, lalu
+`sudo docker compose up -d --force-recreate render-gpu`. Di dashboard, kolom **Mesin** tiap
+project punya saklar GPU / CPU only (terkunci password admin). Project yang punya endpoint
+CPU mulai di CPU only; project tanpa endpoint CPU selalu ke GPU dan saklarnya abu-abu.
 
 Catatan: image release #7 belum memuat opencv, jadi `jalankan.sh` orbquoted memasang
 numpy/pillow/opencv tiap job. Image dari master terbaru (commit 355d22f) sudah membake

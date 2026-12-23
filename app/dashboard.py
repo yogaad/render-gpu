@@ -122,6 +122,8 @@ def build():
                             "avg_exec_s": _avg(v["exec"]), "last": v["last"],
                             "cloud": bool(switches.get(k, {}).get("cloud")),
                             "first_auto": bool(switches.get(k, {}).get("first_auto")),
+                            "cpu": db.uses_cpu(k, switches.get(k) or {}),
+                            "cpu_available": bool(config.cpu_endpoint_for(k)),
                             "last_check_at": switches.get(k, {}).get("last_check_at")}
                            for k, v in projects.items()),
                           key=lambda r: (-r["cost_week"], r["app"]))
@@ -171,7 +173,7 @@ def build():
         "balance": {"usd": bal, "hours_left": round(bal / config.GPU_RATE_USD_HR, 1)
                     if isinstance(bal, (int, float)) else None},
         "endpoint": health,
-        "setup": {"endpoints": {"default": config.ENDPOINT_ID, **config.ENDPOINTS}, "rate_usd_hr": config.GPU_RATE_USD_HR, "down_delay_s": config.DOWN_DELAY_S, "gpu_priority": config.GPU_PRIORITY,
+        "setup": {"endpoints": {"default": config.ENDPOINT_ID, **config.ENDPOINTS}, "cpu_endpoints": ({"default": config.CPU_ENDPOINT_ID} if config.CPU_ENDPOINT_ID else {}) | config.CPU_ENDPOINTS, "cpu_rate_usd_hr": config.CPU_RATE_USD_HR, "rate_usd_hr": config.GPU_RATE_USD_HR, "down_delay_s": config.DOWN_DELAY_S, "gpu_priority": config.GPU_PRIORITY,
                   "idle_s": config.IDLE_TIMEOUT_S, "backend": config.RUNPOD_BACKEND},
         "jobs": rows,
         "projects": project_rows,

@@ -251,6 +251,21 @@ Perintah lain bisa mencetak `RG_PROGRESS 0.42 teks bebas` (angka 0–1).
 worker boot) → `done` | `failed` | `cancelled` | `fallback`. `fallback` berarti job tidak
 dikirim (batas harian tercapai atau RunPod menolak), jadi project sebaiknya render lokal.
 
+### Saklar GPU / CPU only per project
+
+Render yang digambar di CPU (orbquoted, story-ai) tidak butuh GPU. Isi endpoint CPU project di
+`dispatcher.env`:
+
+```
+RG_CPU_ENDPOINTS=orbquoted=1quht568uavsln
+```
+
+Kolom **Mesin** di tabel project dashboard lalu menampilkan saklar GPU / CPU only (butuh password
+admin lewat domain publik). Project yang punya endpoint CPU mulai di **CPU only**; matikan saklar
+untuk kembali ke endpoint GPU. Project tanpa endpoint CPU selalu ke GPU dan saklarnya abu-abu.
+Biaya job CPU dihitung dengan `RG_CPU_RATE_USD_HR` (default 0.44). API: `POST /projects/{app}/cpu`
+body `{"cpu": true|false}`.
+
 ### Saklar render cloud per project
 
 Tiap project punya saklar **Render cloud** di tabel project dashboard. Sebelum render,
@@ -368,7 +383,7 @@ Isi halaman, urut dari atas (sama dengan mockup opsi A):
   aksi (Batalkan / Ulangi / Unduh, terkunci tanpa login)
 - ringkasan harian 7 hari: job, gagal, biaya, rata-rata tunggu dan eksekusi, job libx264,
   periode down (jam mulai sampai selesai), plus total 7 hari
-- project: saklar render cloud, biaya 7 hari, job terakhir
+- project: saklar render cloud, saklar GPU / CPU only, biaya 7 hari, job terakhir
 
 Data yang tidak lagi tampil di halaman (biaya per project hari ini, pemakaian GPU,
 saldo RunPod, estimasi vs waktu nyata) tetap ada di `/api/dashboard`.

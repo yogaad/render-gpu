@@ -11,6 +11,7 @@ def test_dashboard_publik_lihat_saja(http):
         assert http.get(path, headers=PUB).status_code == 404, path
     # saklar terkunci tanpa login admin
     assert http.post("/projects/x/cloud", json={"cloud": True}, headers=PUB).status_code == 403
+    assert http.post("/projects/x/cpu", json={"cpu": False}, headers=PUB).status_code == 403
     # tanpa header (lewat tunnel / 127.0.0.1) tetap jalan
     assert http.post("/projects/x/cloud", json={"cloud": False}).status_code == 200
 

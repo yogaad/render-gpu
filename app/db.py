@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS projects (
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL,
   last_check_at REAL,               -- terakhir project tanya status saklar
-  first_auto INTEGER NOT NULL DEFAULT 0  -- 1 = saklar nyala otomatis untuk job pertama, mati sendiri setelah job itu selesai
+  first_auto INTEGER NOT NULL DEFAULT 0, -- 1 = saklar nyala otomatis untuk job pertama, mati sendiri setelah job itu selesai
+  cpu_only INTEGER                  -- saklar GPU / CPU only: 1 = CPU, 0 = GPU, NULL = CPU bila project punya endpoint CPU
 );
 """
 
@@ -77,6 +78,8 @@ def _conn():
     pcols = {r["name"] for r in c.execute("PRAGMA table_info(projects)")}
     if "first_auto" not in pcols:
         c.execute("ALTER TABLE projects ADD COLUMN first_auto INTEGER NOT NULL DEFAULT 0")
+    if "cpu_only" not in pcols:
+        c.execute("ALTER TABLE projects ADD COLUMN cpu_only INTEGER")
     c.commit()
     return c
 
@@ -259,6 +262,26 @@ def set_cloud(app, on):
                     " first_auto=0", (app, int(bool(on)), now, now))
         _db.commit()
     return get_project(app)
+
+
+def set_cpu(app, on):
+    now = time.time()
+    with _lock:
+        _db.execute("INSERT INTO projects(app,cloud,created_at,updated_at,first_auto,cpu_only) "
+                    "VALUES(?,0,?,?,0,?) ON CONFLICT(app) DO UPDATE SET "
+                    "cpu_only=excluded.cpu_only, updated_at=excluded.updated_at",
+                    (app, now, now, int(bool(on))))
+        _db.commit()
+    return get_project(app)
+
+
+def uses_cpu(app, project=None):
+    """True bila job project ini dikirim ke endpoint CPU."""
+    if not config.cpu_endpoint_for(app):
+        return False
+    p = project if project is not None else get_project(app)
+    v = p.get("cpu_only") if p else None
+    return True if v is None else bool(v)
 
 
 def first_job_done(app):

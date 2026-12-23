@@ -192,6 +192,7 @@ def _app_name(app_name):
 
 def _cloud_view(p):
     return {"app": p["app"], "cloud": bool(p["cloud"]), "first_auto": bool(p.get("first_auto")),
+            "cpu": db.uses_cpu(p["app"], p), "cpu_available": bool(config.cpu_endpoint_for(p["app"])),
             "updated_at": p["updated_at"]}
 
 
@@ -209,6 +210,18 @@ def set_project_cloud(app_name: str, body: dict):
     if not isinstance(body.get("cloud"), bool):
         raise HTTPException(400, "isi body: {\"cloud\": true|false}")
     return _cloud_view(db.set_cloud(_app_name(app_name), body["cloud"]))
+
+
+@app.post("/projects/{app_name}/cpu")
+def set_project_cpu(app_name: str, body: dict):
+    """Saklar GPU / CPU only di dashboard. CPU hanya bisa dipilih kalau project punya
+    endpoint CPU (RG_CPU_ENDPOINTS / RG_CPU_ENDPOINT_ID)."""
+    if not isinstance(body.get("cpu"), bool):
+        raise HTTPException(400, "isi body: {\"cpu\": true|false}")
+    name = _app_name(app_name)
+    if body["cpu"] and not config.cpu_endpoint_for(name):
+        raise HTTPException(409, "project ini belum punya endpoint CPU (isi RG_CPU_ENDPOINTS)")
+    return _cloud_view(db.set_cpu(name, body["cpu"]))
 
 
 # ---------------- job ----------------

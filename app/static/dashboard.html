@@ -121,7 +121,7 @@ dialog p{margin:0;font-size:14px;color:var(--muted);line-height:1.5}
     <h2>Project</h2>
     <div class="scroll">
       <table class="tc cards">
-        <thead><tr><th scope="col" style="width:30%">Project</th><th scope="col" style="width:25%">Render cloud</th><th scope="col" style="width:20%">Biaya 7 hari</th><th scope="col" style="width:25%">Job terakhir</th></tr></thead>
+        <thead><tr><th scope="col" style="width:24%">Project</th><th scope="col" style="width:20%">Render cloud</th><th scope="col" style="width:22%">Mesin</th><th scope="col" style="width:14%">Biaya 7 hari</th><th scope="col" style="width:20%">Job terakhir</th></tr></thead>
         <tbody id="projects"></tbody>
       </table>
     </div>
@@ -130,7 +130,7 @@ dialog p{margin:0;font-size:14px;color:var(--muted);line-height:1.5}
 <dialog id="login" aria-labelledby="loginTitle">
   <form id="loginForm" method="dialog">
     <h2 id="loginTitle"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#0B6B67" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>Buka pengaturan</h2>
-    <p>Masukkan password admin untuk mengubah saklar render cloud, atau membatalkan dan mengulangi job.</p>
+    <p>Masukkan password admin untuk mengubah saklar render cloud dan GPU / CPU only, atau membatalkan dan mengulangi job.</p>
     <div class="field">
       <label for="pw">Password</label>
       <input id="pw" type="password" autocomplete="current-password" required placeholder="Password admin">
@@ -222,9 +222,12 @@ function render(d){
 
   $("projects").innerHTML = d.projects.length ? d.projects.map(p => {
     const label = `${p.cloud ? "Nyala" : "Mati"}${ADMIN ? "" : " · terkunci"}`;
-    const sw = `<button class="sw" role="switch" aria-checked="${p.cloud}" data-app="${esc(p.app)}" aria-label="Render cloud untuk ${esc(p.app)}"${ADMIN ? "" : ` aria-disabled="true" title="Buka pengaturan untuk mengubah"`}><span class="knob"></span>${label}</button>`;
-    return `<tr><th scope="row">${esc(p.app)}</th><td data-k="Render cloud">${sw}</td><td data-k="Biaya 7 hari" class="num">${usd(p.cost_week)}</td><td data-k="Job terakhir" class="muted">${p.last ? ago(p.last.at, d.now) : "—"}</td></tr>`;
-  }).join("") : `<tr><td colspan="4" class="empty">Project muncul di sini setelah mengirim job pertama atau menanyakan saklar render cloud (lihat README).</td></tr>`;
+    const sw = `<button class="sw" role="switch" aria-checked="${p.cloud}" data-app="${esc(p.app)}" data-kind="cloud" aria-label="Render cloud untuk ${esc(p.app)}"${ADMIN ? "" : ` aria-disabled="true" title="Buka pengaturan untuk mengubah"`}><span class="knob"></span>${label}</button>`;
+    const cpuLabel = p.cpu_available ? `${p.cpu ? "CPU only" : "GPU"}${ADMIN ? "" : " · terkunci"}` : "GPU · belum ada endpoint CPU";
+    const cpuLock = !p.cpu_available ? ` aria-disabled="true" data-nocpu="1" title="Isi RG_CPU_ENDPOINTS untuk project ini dulu"` : (ADMIN ? "" : ` aria-disabled="true" title="Buka pengaturan untuk mengubah"`);
+    const swc = `<button class="sw" role="switch" aria-checked="${!!p.cpu}" data-app="${esc(p.app)}" data-kind="cpu" aria-label="CPU only untuk ${esc(p.app)}"${cpuLock}><span class="knob"></span>${cpuLabel}</button>`;
+    return `<tr><th scope="row">${esc(p.app)}</th><td data-k="Render cloud">${sw}</td><td data-k="Mesin">${swc}</td><td data-k="Biaya 7 hari" class="num">${usd(p.cost_week)}</td><td data-k="Job terakhir" class="muted">${p.last ? ago(p.last.at, d.now) : "—"}</td></tr>`;
+  }).join("") : `<tr><td colspan="5" class="empty">Project muncul di sini setelah mengirim job pertama atau menanyakan saklar render cloud (lihat README).</td></tr>`;
 }
 
 async function load(){
@@ -277,12 +280,14 @@ $("loginForm").addEventListener("submit", async ev => {
 
 document.addEventListener("click", async ev => {
   const s = ev.target.closest("button.sw");
+  if (s && s.dataset.nocpu) return;
   if (s && !ADMIN) { openLogin(); return; }
   if (s) {
     const on = s.getAttribute("aria-checked") !== "true";
+    const kind = s.dataset.kind === "cpu" ? "cpu" : "cloud";
     s.disabled = true;
-    const r = await fetch(`/projects/${encodeURIComponent(s.dataset.app)}/cloud`, {
-      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({cloud: on})});
+    const r = await fetch(`/projects/${encodeURIComponent(s.dataset.app)}/${kind}`, {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({[kind]: on})});
     if (!r.ok) {
       const e = await r.json().catch(() => ({}));
       $("alert").hidden = false;

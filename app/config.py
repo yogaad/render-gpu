@@ -39,7 +39,27 @@ ENDPOINT_ID = _env("RG_ENDPOINT_ID", "")
 ENDPOINTS = {a: e for a, e in _pairs(_env("RG_ENDPOINTS", ""))}
 
 
-def endpoint_for(app):
+# Endpoint CPU (render yang digambar di CPU, mis. orbquoted/story-ai): "app=endpoint_id,...",
+# plus RG_CPU_ENDPOINT_ID sebagai endpoint CPU umum. Saklar "GPU / CPU only" per project di
+# dashboard memilih endpoint mana yang dipakai; tanpa endpoint CPU, project selalu ke GPU.
+CPU_ENDPOINT_ID = _env("RG_CPU_ENDPOINT_ID", "")
+CPU_ENDPOINTS = {a: e for a, e in _pairs(_env("RG_CPU_ENDPOINTS", ""))}
+# Tarif worker CPU ($/jam). Default: CPU 5 GHz 8 vCPU ($0.0001222/detik).
+CPU_RATE_USD_HR = float(_env("RG_CPU_RATE_USD_HR", "0.44"))
+
+
+def cpu_endpoint_for(app):
+    return CPU_ENDPOINTS.get(app) or CPU_ENDPOINT_ID
+
+
+def is_cpu_endpoint(endpoint_id):
+    return bool(endpoint_id) and (endpoint_id == CPU_ENDPOINT_ID
+                                  or endpoint_id in CPU_ENDPOINTS.values())
+
+
+def endpoint_for(app, cpu=False):
+    if cpu and cpu_endpoint_for(app):
+        return cpu_endpoint_for(app)
     return ENDPOINTS.get(app) or ENDPOINT_ID
 # Tarif tertinggi di endpoint ($/jam, RTX 4090). Dipakai untuk batas biaya
 # per job, estimasi job antre, dan GPU yang tidak ada di RG_GPU_RATES.

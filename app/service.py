@@ -17,6 +17,8 @@ _last_cleanup = 0.0
 
 def rate_for(gpu):
     """Tarif $/jam GPU ini. GPU tak dikenal atau belum diketahui pakai tarif tertinggi."""
+    if gpu and gpu.upper().startswith("CPU"):
+        return config.CPU_RATE_USD_HR
     if gpu:
         g = gpu.lower()
         # nama terpanjang dulu supaya "RTX A4000" tidak ketukar dengan "RTX 4000 Ada"
@@ -37,7 +39,7 @@ def max_exec_s():
 
 def is_fallback(gpu):
     """True bila job jalan di GPU di luar daftar GPU murah (RG_GPU_PRIORITY)."""
-    if not gpu or not config.GPU_PRIORITY:
+    if not gpu or not config.GPU_PRIORITY or gpu.upper().startswith("CPU"):
         return False
     g = gpu.lower()
     return not any(p.lower() in g for p in config.GPU_PRIORITY)
@@ -65,14 +67,16 @@ def dispatch(job):
         out.mkdir(parents=True, exist_ok=True)
         inp["upload_url"] = f"{config.PUBLIC_BASE}/{db.create_token(jid, out, 'upload')}"
     t0 = time.time()
-    ep = config.endpoint_for(job["app"])
+    cpu = db.uses_cpu(job["app"])
+    ep = config.endpoint_for(job["app"], cpu=cpu)
     try:
         rid = client(ep).run(inp, max_exec_s())
     except RunPodError as e:
         log.warning("job %s ditolak RunPod: %s", jid, e)
         _finish(job, "fallback", error=f"gagal kirim ke RunPod: {e}")
         return
-    db.update_job(jid, status="running", runpod_id=rid, endpoint_id=ep, started_at=time.time(),
+    extra = {"gpu": "CPU"} if config.is_cpu_endpoint(ep) else {}
+    db.update_job(jid, status="running", runpod_id=rid, endpoint_id=ep, started_at=time.time(), **extra,
                   dispatch_s=round(time.time() - t0, 2), progress=None,
                   progress_note="nunggu worker RunPod", error=None)
 
@@ -105,7 +109,7 @@ def poll(job):
         first = _first_progress.setdefault(jid, time.time())
         exec_s = time.time() - first
         fields["exec_s"] = round(exec_s, 1)
-        if isinstance(out, dict) and out.get("gpu"):
+        if isinstance(out, dict) and out.get("gpu") and not config.is_cpu_endpoint(job.get("endpoint_id")):
             fields["gpu"] = out["gpu"]
         fields["cost_usd"] = cost_of(exec_s, fields.get("gpu") or job["gpu"])
         if isinstance(out, dict) and "progress" in out:
@@ -126,7 +130,7 @@ def poll(job):
             db.update_job(jid, **fields)
         return
     exec_s = (st.get("executionTime") or 0) / 1000
-    if isinstance(out, dict) and out.get("gpu"):
+    if isinstance(out, dict) and out.get("gpu") and not config.is_cpu_endpoint(job.get("endpoint_id")):
         fields["gpu"] = out["gpu"]
     if isinstance(out, dict) and "nvenc" in out:
         fields["nvenc"] = int(bool(out["nvenc"]))
