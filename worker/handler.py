@@ -15,6 +15,8 @@ Output: {"ok": true, "kind", "outputs": [{"file", "bytes"}], "gpu", ...}
 atau {"error": "..."} (RunPod menandai job FAILED).
 """
 import base64
+import signal
+import threading
 import os
 import re
 import shutil
@@ -60,7 +62,6 @@ class Progress:
     """
 
     def __init__(self, job):
-        import threading
         self.job, self.pending, self.busy = job, None, False
         self.cv = threading.Condition()
         threading.Thread(target=self._loop, daemon=True).start()
@@ -164,25 +165,44 @@ def run_bundle(job, work, bundle, params):
            "RG_VCODEC": "h264_nvenc" if nv else "libx264",
            **{str(k): str(v) for k, v in (params.get("env") or {}).items()}}
     report(job, 0.02, "bundel siap, mulai render")
+    timeout = float(params.get('timeout_s') or 3600)
     proc = subprocess.Popen(["bash", "-lc", command], cwd=cwd, env=env, text=True,
+                            start_new_session=True, errors='replace',
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1)
     tail = []
-    deadline = time.time() + float(params.get("timeout_s") or 3600)
-    for line in proc.stdout:
-        line = line.rstrip()
-        tail = (tail + [line])[-60:]
-        m = _PROGRESS.match(line)
-        if m:
-            report(job, float(m.group(1)), m.group(2))
-        else:
-            m = _REMOTION.search(line)
-            if m and int(m.group(2)):
-                report(job, int(m.group(1)) / int(m.group(2)),
-                       f"frame {m.group(1)}/{m.group(2)}")
-        if time.time() > deadline:
-            proc.kill()
-            raise RuntimeError("perintah melewati timeout_s")
-    code = proc.wait()
+    expired = threading.Event()
+
+    def stop_group():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        expired.set()
+
+    timer = threading.Timer(timeout, stop_group)
+    timer.start()
+    try:
+        with proc.stdout:
+            for line in proc.stdout:
+                line = line.rstrip()
+                tail = (tail + [line])[-60:]
+                m = _PROGRESS.match(line)
+                if m:
+                    report(job, float(m.group(1)), m.group(2))
+                else:
+                    m = _REMOTION.search(line)
+                    if m and int(m.group(2)):
+                        report(job, int(m.group(1)) / int(m.group(2)),
+                               f"frame {m.group(1)}/{m.group(2)}")
+        code = proc.wait()
+    finally:
+        timer.cancel()
+        timer.join()
+        if proc.poll() is None:
+            stop_group()
+            proc.wait()
+    if expired.is_set():
+        raise RuntimeError('perintah melewati timeout_s')
     log = "\n".join(tail)
     if code != 0:
         raise RuntimeError(f"perintah keluar kode {code}\n{log[-1500:]}")

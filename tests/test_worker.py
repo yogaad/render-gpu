@@ -1,10 +1,23 @@
 import base64
+import pytest
+import time
 import sys
 from pathlib import Path
 
 from helpers import make_bundle
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+
+@pytest.mark.parametrize('command', ['sleep 5', 'printf partial; sleep 5 & wait', 'exec >/dev/null 2>&1; sleep 5'])
+def test_timeout_without_log(tmp_path, monkeypatch, command):
+    from worker import handler
+    monkeypatch.setattr(handler, 'nvenc_ok', lambda: False)
+    monkeypatch.setattr(handler, 'report', lambda *args: None)
+    start = time.monotonic()
+    with pytest.raises(RuntimeError, match='timeout_s'):
+        handler.run_bundle({}, tmp_path, None, dict(command=command, timeout_s=0.25))
+    assert time.monotonic() - start < 2
 
 
 def test_bahan_dan_hasil_inline_tanpa_server():
