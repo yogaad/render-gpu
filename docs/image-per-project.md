@@ -50,3 +50,19 @@ Angka ±MB adalah perkiraan dari lapisan image sekarang, belum diukur dari build
 2. Buat endpoint RunPod per project dengan image project itu (setting sama: min 0, max 1).
 3. Isi `RG_ENDPOINTS=story-ai=<id>,orbquoted=<id>,...` di `dispatcher.env`, lalu
    `sudo docker compose up -d --force-recreate render-gpu`.
+
+## Endpoint CPU orbquoted (23 Des 2026)
+
+Render orbquoted dan story-ai digambar di CPU (Python + libx264), GPU tidak terpakai. Endpoint
+Serverless CPU `render-cpu-orbquoted` (ID `1quht568uavsln`) dibuat atas izin pemilik:
+CPU 5 GHz General Purpose 8 vCPU / 32 GB ($0.0001222/detik, ±$0.44/jam), min 0 / max 1 worker,
+idle 5 detik, FlashBoot nyala, disk 20 GB, image release #7 (`9ab3232`). Endpoint GPU
+`render-gpu` tidak diubah.
+
+Aktifkan di server: `RG_ENDPOINTS=orbquoted=1quht568uavsln` di `dispatcher.env`, lalu
+`sudo docker compose up -d --force-recreate render-gpu` (butuh master yang sudah memuat
+dukungan `RG_ENDPOINTS`).
+
+Catatan: image release #7 belum memuat opencv, jadi `jalankan.sh` orbquoted memasang
+numpy/pillow/opencv tiap job. Image dari master terbaru (commit 355d22f) sudah membake
+ketiganya; begitu image itu dibangun, langkah pip itu hilang.
