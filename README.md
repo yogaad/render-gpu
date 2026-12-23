@@ -257,7 +257,7 @@ Render yang digambar di CPU (orbquoted, story-ai) tidak butuh GPU. Isi endpoint 
 `dispatcher.env`:
 
 ```
-RG_CPU_ENDPOINTS=orbquoted=1quht568uavsln
+RG_CPU_ENDPOINTS=orbquoted=1quht568uavsln,mystery-story=ait01zf1cypgon,affiliate-engine=l5o2r1pg3yvy2t,affiliate=l5o2r1pg3yvy2t
 ```
 
 Kolom **Mesin** di tabel project dashboard lalu menampilkan saklar GPU / CPU only (butuh password

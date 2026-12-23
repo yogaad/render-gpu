@@ -59,7 +59,7 @@ CPU 5 GHz General Purpose 8 vCPU / 32 GB ($0.0001222/detik, ±$0.44/jam), min 0 
 idle 5 detik, FlashBoot nyala, disk 20 GB, image release #7 (`9ab3232`). Endpoint GPU
 `render-gpu` tidak diubah.
 
-Aktifkan di server: `RG_CPU_ENDPOINTS=orbquoted=1quht568uavsln` di `dispatcher.env`, lalu
+Aktifkan di server: `RG_CPU_ENDPOINTS=orbquoted=1quht568uavsln,mystery-story=ait01zf1cypgon,affiliate-engine=l5o2r1pg3yvy2t,affiliate=l5o2r1pg3yvy2t` di `dispatcher.env`, lalu
 `sudo docker compose up -d --force-recreate render-gpu`. Di dashboard, kolom **Mesin** tiap
 project punya saklar GPU / CPU only (terkunci password admin). Project yang punya endpoint
 CPU mulai di CPU only; project tanpa endpoint CPU selalu ke GPU dan saklarnya abu-abu.
@@ -67,3 +67,17 @@ CPU mulai di CPU only; project tanpa endpoint CPU selalu ke GPU dan saklarnya ab
 Catatan: image release #7 belum memuat opencv, jadi `jalankan.sh` orbquoted memasang
 numpy/pillow/opencv tiap job. Image dari master terbaru (commit 355d22f) sudah membake
 ketiganya; begitu image itu dibangun, langkah pip itu hilang.
+
+## Endpoint CPU mystery-story dan affiliate-engine (23 Des 2026)
+
+Dibuat atas izin pemilik ("8 vcpu aja"), setelan sama dengan orbquoted: CPU 5 GHz General Purpose
+8 vCPU / 32 GB, min 0 / max 1 worker, idle 5 detik, FlashBoot, disk 20 GB.
+
+| Project | Endpoint | ID | Image |
+|---|---|---|---|
+| mystery-story | `render-cpu-mystery` | `ait01zf1cypgon` | release #7 (`9ab3232`) |
+| affiliate-engine | `render-cpu-affiliate` | `l5o2r1pg3yvy2t` | release #7 (`9ab3232`) |
+
+Image slim `ghcr.io/yogaad/mystery-story-render`, `render-affiliate` dan `orbquoted-render` masih
+privat di GHCR, jadi RunPod belum bisa menariknya. Setelah dibuat public, ganti image lewat
+**Manage → New release** di tiap endpoint. RunPod tidak punya ukuran 10 atau 12 vCPU.
