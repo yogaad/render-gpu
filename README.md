@@ -141,6 +141,11 @@ Hasil job juga memuat `nvenc: true/false`. ytclip otomatis pindah ke libx264.
 
 ## 3. Buat endpoint RunPod Serverless
 
+> Image per project (ramping): lihat [docs/image-per-project.md](docs/image-per-project.md).
+> Isi `RG_ENDPOINTS=app=endpoint_id,...` supaya tiap project dikirim ke endpoint dengan
+> image-nya sendiri; project lain tetap ke `RG_ENDPOINT_ID`.
+
+
 RunPod → Serverless → **New Endpoint** → Custom → Docker image:
 
 | Setting | Nilai |

@@ -171,7 +171,7 @@ def build():
         "balance": {"usd": bal, "hours_left": round(bal / config.GPU_RATE_USD_HR, 1)
                     if isinstance(bal, (int, float)) else None},
         "endpoint": health,
-        "setup": {"rate_usd_hr": config.GPU_RATE_USD_HR, "down_delay_s": config.DOWN_DELAY_S, "gpu_priority": config.GPU_PRIORITY,
+        "setup": {"endpoints": {"default": config.ENDPOINT_ID, **config.ENDPOINTS}, "rate_usd_hr": config.GPU_RATE_USD_HR, "down_delay_s": config.DOWN_DELAY_S, "gpu_priority": config.GPU_PRIORITY,
                   "idle_s": config.IDLE_TIMEOUT_S, "backend": config.RUNPOD_BACKEND},
         "jobs": rows,
         "projects": project_rows,

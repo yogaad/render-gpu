@@ -136,14 +136,18 @@ class MockRunPod:
         return 9.0
 
 
-_client = None
+_clients = {}
+_mock = None
 
 
-def client():
-    global _client
-    if _client is None:
-        if config.RUNPOD_BACKEND == "mock":
-            _client = MockRunPod()
-        else:
-            _client = RestRunPod(config.RUNPOD_API_KEY, config.ENDPOINT_ID)
-    return _client
+def client(endpoint_id=None):
+    """Klien RunPod untuk satu endpoint (bawaan RG_ENDPOINT_ID)."""
+    global _mock
+    ep = endpoint_id or config.ENDPOINT_ID
+    if config.RUNPOD_BACKEND == "mock":
+        if _mock is None:
+            _mock = MockRunPod()
+        return _mock
+    if ep not in _clients:
+        _clients[ep] = RestRunPod(config.RUNPOD_API_KEY, ep)
+    return _clients[ep]

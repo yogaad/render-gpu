@@ -33,6 +33,14 @@ DB_PATH = Path(_env("RG_DB", str(DATA_DIR / "render.db")))
 RUNPOD_BACKEND = _env("RG_RUNPOD_BACKEND", "rest")   # rest | mock
 RUNPOD_API_KEY = _env("RUNPOD_API_KEY", "")
 ENDPOINT_ID = _env("RG_ENDPOINT_ID", "")
+# Endpoint per project, "app=endpoint_id,...". Tiap endpoint memakai image project itu
+# sendiri (image ramping, cold start lebih cepat). Project yang tidak tercantum memakai
+# RG_ENDPOINT_ID (image umum).
+ENDPOINTS = {a: e for a, e in _pairs(_env("RG_ENDPOINTS", ""))}
+
+
+def endpoint_for(app):
+    return ENDPOINTS.get(app) or ENDPOINT_ID
 # Tarif tertinggi di endpoint ($/jam, RTX 4090). Dipakai untuk batas biaya
 # per job, estimasi job antre, dan GPU yang tidak ada di RG_GPU_RATES.
 GPU_RATE_USD_HR = float(_env("RG_GPU_RATE_USD_HR", "1.34"))

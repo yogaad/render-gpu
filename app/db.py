@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS projects (
 ACTIVE = ("queued", "running")
 
 
-MIGRATIONS = {"source": "TEXT DEFAULT 'server'", "nvenc": "INTEGER"}
+MIGRATIONS = {"source": "TEXT DEFAULT 'server'", "nvenc": "INTEGER", "endpoint_id": "TEXT"}
 
 
 def _conn():

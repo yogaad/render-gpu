@@ -9,6 +9,10 @@ on:
         description: "Sertakan Whisper untuk job asr (image +±3 GB)"
         type: boolean
         default: false
+      slim:
+        description: "Bangun juga image ramping: render-gpu-base dan render-gpu-story-ai"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -45,6 +49,28 @@ jobs:
           tags: |
             ghcr.io/yogaad/render-gpu-serverless:latest
             ghcr.io/yogaad/render-gpu-serverless:${{ github.sha }}
+
+      - name: Image dasar ramping
+        if: ${{ inputs.slim }}
+        uses: docker/build-push-action@v6
+        with:
+          context: worker
+          file: worker/base/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/yogaad/render-gpu-base:latest
+            ghcr.io/yogaad/render-gpu-base:${{ github.sha }}
+
+      - name: Image story-ai
+        if: ${{ inputs.slim }}
+        uses: docker/build-push-action@v6
+        with:
+          context: images/story-ai
+          push: true
+          build-args: BASE=ghcr.io/yogaad/render-gpu-base:${{ github.sha }}
+          tags: |
+            ghcr.io/yogaad/render-gpu-story-ai:latest
+            ghcr.io/yogaad/render-gpu-story-ai:${{ github.sha }}
 
       - name: Catatan
         run: |

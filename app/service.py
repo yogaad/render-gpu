@@ -65,13 +65,14 @@ def dispatch(job):
         out.mkdir(parents=True, exist_ok=True)
         inp["upload_url"] = f"{config.PUBLIC_BASE}/{db.create_token(jid, out, 'upload')}"
     t0 = time.time()
+    ep = config.endpoint_for(job["app"])
     try:
-        rid = client().run(inp, max_exec_s())
+        rid = client(ep).run(inp, max_exec_s())
     except RunPodError as e:
         log.warning("job %s ditolak RunPod: %s", jid, e)
         _finish(job, "fallback", error=f"gagal kirim ke RunPod: {e}")
         return
-    db.update_job(jid, status="running", runpod_id=rid, started_at=time.time(),
+    db.update_job(jid, status="running", runpod_id=rid, endpoint_id=ep, started_at=time.time(),
                   dispatch_s=round(time.time() - t0, 2), progress=None,
                   progress_note="nunggu worker RunPod", error=None)
 
@@ -80,7 +81,7 @@ def poll(job):
     jid, rid = job["id"], job["runpod_id"]
     if job["cancel_requested"]:
         try:
-            client().cancel(rid)
+            client(job.get("endpoint_id")).cancel(rid)
         except RunPodError as e:
             log.warning("batal job %s di RunPod gagal: %s", jid, e)
         exec_s = time.time() - _first_progress[jid] if jid in _first_progress else 0
@@ -88,7 +89,7 @@ def poll(job):
                 cost_usd=cost_of(exec_s, job["gpu"]) if exec_s else 0)
         return
     try:
-        st = client().status(rid)
+        st = client(job.get("endpoint_id")).status(rid)
     except RunPodError as e:
         log.warning("status job %s gagal dibaca: %s", jid, e)
         # RunPod hanya menyimpan status job async ±30 menit setelah selesai
