@@ -15,6 +15,7 @@ Output: {"ok": true, "kind", "outputs": [{"file", "bytes"}], "gpu", ...}
 atau {"error": "..."} (RunPod menandai job FAILED).
 """
 import base64
+import hashlib
 import signal
 import threading
 import os
@@ -263,6 +264,9 @@ def handler(job):
             listed = []
             for path, name in outputs:
                 item = {**extra.get(name, {}), "file": name, "bytes": path.stat().st_size}
+                if name.lower().endswith('.mp4'):
+                    with path.open('rb') as video:
+                        item['sha256'] = hashlib.file_digest(video, 'sha256').hexdigest()
                 if inline:
                     item["b64"] = base64.b64encode(path.read_bytes()).decode()
                 else:

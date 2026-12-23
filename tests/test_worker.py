@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import pytest
 import time
 import sys
@@ -52,6 +53,8 @@ def test_perintah_tanpa_bundel():
         "command": "mkdir out && ffmpeg -v error -f lavfi -i testsrc=d=1:s=160x90 out/t.mp4",
         "outputs": ["out/t.mp4"]}}})
     assert out["ok"] and out["outputs"][0]["bytes"] > 0 and out["outputs"][0]["b64"]
+    video = out['outputs'][0]
+    assert video['sha256'] == hashlib.sha256(base64.b64decode(video['b64'])).hexdigest()
 
 
 def test_progress_terakhir_terkirim_sebelum_return(monkeypatch):
