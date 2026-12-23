@@ -93,8 +93,14 @@ def poll(job):
         st = client(job.get("endpoint_id")).status(rid)
     except RunPodError as e:
         log.warning("status job %s gagal dibaca: %s", jid, e)
-        if not job['cancel_requested'] and time.time() - (job['started_at'] or job['created_at']) > max_exec_s() + 3600:
-            db.update_job(jid, cancel_requested=1, error='status belum terkonfirmasi, meminta pembatalan')
+        # RunPod hanya menyimpan status job async ±30 menit setelah selesai. Tanpa batas ini job yang
+        # hilang tetap "running" selamanya dan memakan slot MAX_IN_FLIGHT.
+        if time.time() - (job["started_at"] or job["created_at"]) > max_exec_s() + 3600:
+            try:
+                client(job.get("endpoint_id")).cancel(rid)      # jaga-jaga masih antre di RunPod
+            except RunPodError:
+                pass
+            _finish(job, "failed", error=f"status job hilang di RunPod: {e}")
         return
     s = st.get("status")
     out = st.get("output")
@@ -123,7 +129,8 @@ def poll(job):
         if fields:
             db.update_job(jid, **fields)
         return
-    exec_s = (st.get("executionTime") or 0) / 1000
+    # CANCELLED tidak selalu membawa executionTime: pakai waktu kerja terakhir yang terlihat
+    exec_s = (st.get("executionTime") or 0) / 1000 or job.get("exec_s") or 0
     if isinstance(out, dict) and out.get("gpu") and not config.is_cpu_endpoint(job.get("endpoint_id")):
         fields["gpu"] = out["gpu"]
     if isinstance(out, dict) and "nvenc" in out:
@@ -147,7 +154,9 @@ def poll(job):
         _finish(job, "failed", error=str(err)[:3000],
                 result_json=json.dumps(out) if out else None, **fields)
     elif s == "CANCELLED":
-        _finish(job, "cancelled", error=job.get("error") or "dibatalkan di RunPod", **fields)
+        err = job.get("error") or "dibatalkan di RunPod"
+        # dibatalkan server karena batas biaya = gagal, bukan batal oleh user
+        _finish(job, "failed" if err.startswith("melewati batas biaya") else "cancelled", error=err, **fields)
 
 
 def _committed_usd(running):
