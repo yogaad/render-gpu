@@ -88,17 +88,13 @@ def poll(job):
             client(job.get("endpoint_id")).cancel(rid)
         except RunPodError as e:
             log.warning("batal job %s di RunPod gagal: %s", jid, e)
-        exec_s = time.time() - _first_progress[jid] if jid in _first_progress else 0
-        _finish(job, "cancelled", error="dibatalkan", exec_s=round(exec_s, 1),
-                cost_usd=cost_of(exec_s, job["gpu"]) if exec_s else 0)
-        return
+        # Acknowledgement is not a terminal state. Read provider status even if cancel failed.
     try:
         st = client(job.get("endpoint_id")).status(rid)
     except RunPodError as e:
         log.warning("status job %s gagal dibaca: %s", jid, e)
-        # RunPod hanya menyimpan status job async ±30 menit setelah selesai
-        if time.time() - (job["started_at"] or job["created_at"]) > max_exec_s() + 3600:
-            _finish(job, "failed", error=f"status job hilang di RunPod: {e}")
+        if not job['cancel_requested'] and time.time() - (job['started_at'] or job['created_at']) > max_exec_s() + 3600:
+            db.update_job(jid, cancel_requested=1, error='status belum terkonfirmasi, meminta pembatalan')
         return
     s = st.get("status")
     out = st.get("output")
@@ -120,9 +116,7 @@ def poll(job):
             fields["progress_note"] = None
         db.update_job(jid, **fields)
         if exec_s > max_exec_s() + 30:      # pengaman bila policy RunPod tidak memotong
-            job["cancel_requested"] = 1
-            poll(job)
-            db.update_job(jid, status="failed",
+            db.update_job(jid, cancel_requested=1,
                           error=f"melewati batas biaya ${config.MAX_JOB_USD:.2f} per job")
         return
     if s == "IN_QUEUE":
@@ -203,9 +197,7 @@ def request_cancel(job):
     if job["status"] not in db.ACTIVE:
         return "already_finished"
     db.update_job(job["id"], cancel_requested=1)
-    if job["status"] == "queued" and not job["runpod_id"]:
-        _finish(job, "cancelled", error="dibatalkan saat antre")
-        return "cancelled"
+    # Only tick knows whether dispatch is already in flight.
     return "cancelling"
 
 
