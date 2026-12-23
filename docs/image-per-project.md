@@ -75,9 +75,10 @@ Dibuat atas izin pemilik ("8 vcpu aja"), setelan sama dengan orbquoted: CPU 5 GH
 
 | Project | Endpoint | ID | Image |
 |---|---|---|---|
-| mystery-story | `render-cpu-mystery` | `ait01zf1cypgon` | release #7 (`9ab3232`) |
-| affiliate-engine | `render-cpu-affiliate` | `l5o2r1pg3yvy2t` | release #7 (`9ab3232`) |
+| orbquoted | `render-cpu-orbquoted` | `1quht568uavsln` | `ghcr.io/yogaad/orbquoted-render:d6b602d` |
+| mystery-story | `render-cpu-mystery` | `ait01zf1cypgon` | `ghcr.io/yogaad/mystery-story-render:36257f4f92bc` |
+| affiliate-engine | `render-cpu-affiliate` | `l5o2r1pg3yvy2t` | `ghcr.io/yogaad/render-affiliate:7f3749f` |
 
-Image slim `ghcr.io/yogaad/mystery-story-render`, `render-affiliate` dan `orbquoted-render` masih
-privat di GHCR, jadi RunPod belum bisa menariknya. Setelah dibuat public, ganti image lewat
-**Manage → New release** di tiap endpoint. RunPod tidak punya ukuran 10 atau 12 vCPU.
+Ketiga image slim sudah public di GHCR dan dipasang lewat **Manage → New release** (23 Des 2026,
+17.05 WIB). Handler worker render-gpu ada di ketiganya (job bundle jalan dan hasilnya keluar).
+Untuk ganti versi image, ulangi New release dengan tag baru. RunPod tidak punya ukuran 10 atau 12 vCPU.
