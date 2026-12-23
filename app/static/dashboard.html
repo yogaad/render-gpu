@@ -102,7 +102,7 @@ dialog p{margin:0;font-size:14px;color:var(--muted);line-height:1.5}
     <div class="head"><h2>Antrian</h2><span class="note">Job yang jalan, nunggu, dan selesai hari ini</span></div>
     <div class="scroll">
       <table class="tc cards">
-        <thead><tr><th scope="col" style="width:22%">Project</th><th scope="col" style="width:15%">Status</th><th scope="col" style="width:16%">GPU</th><th scope="col" style="width:14%">Tunggu</th><th scope="col" style="width:14%">Eksekusi</th><th scope="col" style="width:19%">Aksi</th></tr></thead>
+        <thead><tr><th scope="col" style="width:22%">Project</th><th scope="col" style="width:12%">Status</th><th scope="col" style="width:14%">GPU</th><th scope="col" style="width:12%">Tunggu</th><th scope="col" style="width:13%">Eksekusi</th><th scope="col" style="width:10%">Biaya</th><th scope="col" style="width:17%">Aksi</th></tr></thead>
         <tbody id="jobs"></tbody>
       </table>
     </div>
@@ -149,6 +149,8 @@ const LOCK16 = LOCK.replace('width="14" height="14"', 'width="16" height="16"');
 let ADMIN = false, PUBLIC = false, CONFIGURED = false;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+// biaya per job: banyak job di bawah 1 sen, jadi tampilkan 3 desimal untuk yang kecil
+const jobUsd = j => !j.cost_usd ? `<span class="muted">—</span>` : (j.cost_usd < 0.01 ? "$" + j.cost_usd.toFixed(3) : "$" + j.cost_usd.toFixed(2)).replace(".", ",") + (j.status === "running" ? "<span class=\"muted\"> s.d. kini</span>" : "");
 const usd = v => v == null ? "—" : (v > 0 && v < 0.005) ? "< $0,01" : "$" + Number(v).toFixed(2).replace(".", ",");
 function dur(s){ if (s == null) return "—"; s = Math.round(s);
   const h = Math.floor(s/3600), m = Math.floor(s%3600/60), d = s%60;
@@ -185,7 +187,7 @@ function action(j){
 function jobRow(j){
   const gpu = j.gpu ? (j.fallback ? `<span class="chip">${short(j.gpu)}</span>` : short(j.gpu)) : `<span class="muted">—</span>`;
   const name = `${esc(j.app)}${j.label ? `<span class="muted" style="font-weight:400"> · ${esc(j.label)}</span>` : ""}`;
-  return `<tr><th scope="row">${name}</th><td data-k="Status">${status(j)}</td><td data-k="GPU">${gpu}</td><td data-k="Tunggu" class="num">${dur(j.delay_s)}</td><td data-k="Eksekusi" class="num">${dur(j.exec_s)}</td><td data-k="Aksi">${action(j)}</td></tr>`;
+  return `<tr><th scope="row">${name}</th><td data-k="Status">${status(j)}</td><td data-k="GPU">${gpu}</td><td data-k="Tunggu" class="num">${dur(j.delay_s)}</td><td data-k="Eksekusi" class="num">${dur(j.exec_s)}</td><td data-k="Biaya" class="num"${j.status === "running" ? ' title="Perkiraan sejauh ini"' : ""}>${jobUsd(j)}</td><td data-k="Aksi">${action(j)}</td></tr>`;
 }
 
 function render(d){
@@ -208,7 +210,7 @@ function render(d){
   if (ep.error) $("alert").textContent = `RunPod tidak bisa dibaca: ${ep.error}`;
 
   $("jobs").innerHTML = d.jobs.length ? d.jobs.map(jobRow).join("")
-    : `<tr><td colspan="6" class="empty">Belum ada job hari ini.</td></tr>`;
+    : `<tr><td colspan="7" class="empty">Belum ada job hari ini.</td></tr>`;
 
   $("downmin").textContent = Math.round(d.setup.down_delay_s / 60);
   $("daily").innerHTML = [...d.days].reverse().map(x => {
